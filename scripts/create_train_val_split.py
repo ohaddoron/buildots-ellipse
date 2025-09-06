@@ -103,7 +103,7 @@ def create_stratified_split(input_file, train_output, val_output, val_ratio=0.2,
 
 if __name__ == "__main__":
     # File paths
-    input_file = "images/train_data.txt"
+    input_file = "../images/train_data.txt"
     train_output = "train_split.txt"
     val_output = "val_split.txt"
     

@@ -1,24 +1,53 @@
-# Ellipse Classifier (modules)
+# Ellipse Classifier
 
-## Install editable:
+A deep learning system for detecting and localizing ellipses in images, built with PyTorch and PyTorch Lightning.
+
+## 🚀 Quick Start
+
+### Installation
+```bash
 pip install -e .
-
-## Prepare a manifest CSV with columns:
-* filepath,label,cx,cy,a,b,theta_deg
-* label is 1 for ellipse, 0 for line. For lines, leave numeric cols empty.
-
-## Train:
-```shell
- ellipses-train \
- --train-manifest /path/train.csv \
- --val-manifest /path/val.csv \
- --img-root /path/images_root \
- --outdir runs/exp1
 ```
 
-## Evaluate on a test manifest:
-```shell
- ellipses-eval --manifest /path/test.csv --img-root /path --ckpt runs/exp1/best.pt
- ```
+### Training
+```bash
+ellipses-train \
+  --train-manifest data/splits/train.csv \
+  --val-manifest data/splits/val.csv \
+  --img-root data/raw \
+  --outdir experiments/runs/exp1
+```
 
-## Optional: build a manifest from folder trees using scripts/prepare_manifest.py.
+### Evaluation
+```bash
+ellipses-eval \
+  --manifest data/splits/test.csv \
+  --img-root data/raw \
+  --ckpt experiments/runs/exp1/best.pt
+```
+
+### Interactive Evaluation
+```bash
+python ellipse_classifier/launch_dash_app.py
+# Open http://localhost:8050
+```
+
+## 📚 Documentation
+
+- [Complete Documentation](docs/README.md) - Full project overview
+- [Training Guide](docs/training_guide.md) - Detailed training instructions  
+- [Evaluation Guide](docs/evaluation_guide.md) - Comprehensive evaluation methods
+- [API Reference](docs/API.md) - Code documentation
+
+## 📊 Data Format
+
+Prepare a manifest CSV with columns:
+- `filepath,label,cx,cy,a,b,theta_deg`
+- `label` is 1 for ellipse, 0 for line. For lines, leave numeric cols empty.
+
+## 🎯 Features
+
+- **Classification**: Distinguish lines from ellipses
+- **Regression**: Predict ellipse parameters (center, axes, angle)
+- **Interactive Evaluation**: Web-based model comparison tool
+- **Comprehensive Metrics**: Classification, regression, and shape metrics
