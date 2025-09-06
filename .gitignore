@@ -1,0 +1,62 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distribution / packaging
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+env/
+venv/
+
+# IDEs / editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Jupyter / notebooks
+.ipynb_checkpoints/
+
+# Logs / checkpoints / runs
+runs/
+logs/
+*.pt
+*.pth
+*.ckpt
+eval.json
+hparams.json
+model_comparison_report.html
+selected_models.json
+
+# Data files (uncomment if you don't want to track data)
+# images/
+# *.txt
+# *.csv
+
+# OS / misc
+.DS_Store
+Thumbs.db
+*.tmp
+*.temp
+
+# Python specific
+*.pyc
+*.pyo
+*.pyd
+.Python
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Model evaluation outputs
+test_*.py
+debug_*.py
+
+# Data
+images/
