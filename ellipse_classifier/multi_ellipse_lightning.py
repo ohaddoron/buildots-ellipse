@@ -171,12 +171,10 @@ class MultiEllipseLitModule(pl.LightningModule):
         # Find best matching ellipse based on soft Dice loss
         best_match_idx, best_match_reg = self.find_best_ellipse_match(multi_reg, yb_reg, img_wh)
         
-        # Classification loss
-        ce = torch.nn.functional.cross_entropy(logits, yb_cls)
-        
-        # Regression loss (only on the best matching ellipse)
-        reg_loss = total_loss(
-            best_match_reg, yb_reg, img_wh,
+        # Total loss (classification + regression on best matching ellipse)
+        loss, ce, reg_loss, center_loss, axes_loss, angle_loss = total_loss(
+            logits, best_match_reg, yb_cls, yb_reg,
+            lambda_reg=self.lambda_reg,
             w_center=self.w_center, w_axes=self.w_axes, w_angle=self.w_angle,
             circularity_weight=self.circularity_weight,
             min_circularity_weight=self.min_circularity_weight,
@@ -185,19 +183,16 @@ class MultiEllipseLitModule(pl.LightningModule):
             circularity_threshold=self.circularity_threshold,
             use_huber=self.use_huber,
             huber_delta=self.huber_delta,
-            eps=self.eps
+            eps=self.eps,
+            centers_mode="01",  # Match normalize_params center_mode="01"
+            angles_mode="double",  # Match normalize_params sin(2θ), cos(2θ)
         )
         
         # Ranking loss: encourage the ranking head to predict the best matching ellipse
-        # Create target ranking (one-hot for the best matching ellipse)
-        target_ranking = torch.zeros_like(ranking_scores)
-        target_ranking[torch.arange(batch_size), best_match_idx] = 1.0
-        
-        # Use cross-entropy loss for ranking
         ranking_loss = torch.nn.functional.cross_entropy(ranking_scores, best_match_idx)
         
-        # Total loss
-        loss = ce + self.lambda_reg * reg_loss + self.lambda_ranking * ranking_loss
+        # Total loss (classification + regression + ranking)
+        total_loss_value = loss + self.lambda_ranking * ranking_loss
         
         # Update metrics
         preds = torch.argmax(logits, dim=1)
@@ -206,15 +201,15 @@ class MultiEllipseLitModule(pl.LightningModule):
         self.train_pr_curve.update(logits, yb_cls)
         
         # Log losses
-        self.log("train/loss", loss, on_step=True, on_epoch=True, prog_bar=True)
+        self.log("train/loss", total_loss_value, on_step=True, on_epoch=True, prog_bar=True)
         self.log("train/ce", ce, on_step=True, on_epoch=True)
         self.log("train/reg_loss", reg_loss, on_step=True, on_epoch=True)
         self.log("train/ranking_loss", ranking_loss, on_step=True, on_epoch=True)
-        self.log("train/center_loss", reg_loss, on_step=True, on_epoch=True)
-        self.log("train/axes_loss", reg_loss, on_step=True, on_epoch=True)
-        self.log("train/angle_loss", reg_loss, on_step=True, on_epoch=True)
+        self.log("train/center_loss", center_loss, on_step=True, on_epoch=True)
+        self.log("train/axes_loss", axes_loss, on_step=True, on_epoch=True)
+        self.log("train/angle_loss", angle_loss, on_step=True, on_epoch=True)
         
-        return loss
+        return total_loss_value
 
     def validation_step(self, batch, batch_idx):
         xb, yb_cls, yb_reg, img_wh = batch  # img_wh: (B,2) [w,h]
