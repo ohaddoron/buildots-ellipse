@@ -1,6 +1,8 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from torchvision import models
+from ellipse_classifier.losses import total_loss
 
 class EllipseNet(nn.Module):
     def __init__(self, pretrained: bool = True):
@@ -61,3 +63,50 @@ class EllipseNet(nn.Module):
         reg_final = torch.stack([px, py, la, lb, normalized_sin_cos[:, 0], normalized_sin_cos[:, 1]], dim=-1)
         
         return logits, reg_final
+
+    def compute_training_loss(self, batch, angle_warmup_factor, hparams):
+        """Compute training loss for the batch."""
+        xb, yb_cls, yb_reg, _ = batch
+        logits, reg = self.forward(xb)
+        
+        # Compute total loss using the existing total_loss function
+        loss, ce, reg_loss, center_loss, axes_loss, angle_loss = total_loss(
+            logits, reg, yb_cls, yb_reg,
+            lambda_reg=hparams.lambda_reg,
+            w_center=hparams.w_center,
+            w_axes=hparams.w_axes,
+            w_angle=hparams.w_angle,
+            circularity_weight=hparams.circularity_weight,
+            min_circularity_weight=hparams.min_circularity_weight,
+            training_phase=hparams.training_phase,
+            angle_warmup_factor=angle_warmup_factor,
+            circularity_threshold=hparams.circularity_threshold,
+            use_huber=hparams.use_huber,
+            huber_delta=hparams.huber_delta,
+            eps=hparams.eps,
+            centers_mode="01",  # Match normalize_params center_mode="01"
+            angles_mode="double",  # Match normalize_params sin(2θ), cos(2θ)
+        )
+        
+        return {
+            'total_loss': loss,
+            'ce': ce,
+            'reg_loss': reg_loss,
+            'center_loss': center_loss,
+            'axes_loss': axes_loss,
+            'angle_loss': angle_loss,
+            'logits': logits,
+            'reg_pred': reg,
+            'reg_target': yb_reg
+        }
+
+    def compute_validation_predictions(self, batch, hparams):
+        """Compute validation predictions for the batch."""
+        xb, yb_cls, yb_reg, _ = batch
+        logits, reg = self.forward(xb)
+        
+        return {
+            'logits': logits,
+            'reg_pred': reg,
+            'reg_target': yb_reg
+        }

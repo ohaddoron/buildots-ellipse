@@ -8,8 +8,9 @@ from torch.utils.data import DataLoader
 # add repo root to sys.path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ellipse_classifier.data import EllipseDataset
-from ellipse_classifier.model_lightning import EllipseLitModule
-from ellipse_classifier.multi_ellipse_lightning import MultiEllipseLitModule
+from ellipse_classifier.unified_lightning import UnifiedEllipseLitModule
+from ellipse_classifier.model import EllipseNet
+from ellipse_classifier.multi_ellipse_model import MultiEllipseNet
 
 
 def main():
@@ -57,6 +58,10 @@ def main():
     p.add_argument("--w-angle", type=float, default=1.0, help="Angle loss weight")
     p.add_argument("--lambda-ranking", type=float, default=0.5, 
                    help="Ranking loss weight (only for multi-ellipse model)")
+    p.add_argument("--ranking-strategy", 
+                   choices=["learned", "largest", "smallest", "most_circular", "least_circular", "first", "random"],
+                   default="learned",
+                   help="Ranking strategy for multi-ellipse model: learned (trainable), largest, smallest, most_circular, least_circular, first, or random")
     p.add_argument("--use-huber", action="store_true", help="Use Huber loss instead of MSE")
     p.add_argument("--huber-delta", type=float, default=1.0, help="Huber loss delta parameter")
     p.add_argument("--eps", type=float, default=1e-8, help="Numerical stability epsilon")
@@ -122,47 +127,34 @@ def main():
     train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers)
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, num_workers=args.num_workers)
 
-    # Lightning model with all parameters
+    # Create network based on model type
     if args.model_type == "single":
-        model = EllipseLitModule(
-            lr=args.lr,
-            weight_decay=args.wd,
-            lambda_reg=args.lambda_reg,
-            w_center=args.w_center,
-            w_axes=args.w_axes,
-            w_angle=args.w_angle,
-            circularity_weight=args.circularity_weight,
-            min_circularity_weight=args.min_circularity_weight,
-            training_phase=args.training_phase,
-            angle_warmup_epochs=args.angle_warmup_epochs,
-            circularity_threshold=args.loss_circularity_threshold,
-            pretrained_backbone=args.pretrained_backbone,
-            use_huber=args.use_huber,
-            huber_delta=args.huber_delta,
-            eps=args.eps
-        )
+        network = EllipseNet(pretrained=args.pretrained_backbone)
     elif args.model_type == "multi":
-        model = MultiEllipseLitModule(
-            lr=args.lr,
-            weight_decay=args.wd,
-            lambda_reg=args.lambda_reg,
-            w_center=args.w_center,
-            w_axes=args.w_axes,
-            w_angle=args.w_angle,
-            lambda_ranking=args.lambda_ranking,
-            circularity_weight=args.circularity_weight,
-            min_circularity_weight=args.min_circularity_weight,
-            training_phase=args.training_phase,
-            angle_warmup_epochs=args.angle_warmup_epochs,
-            circularity_threshold=args.loss_circularity_threshold,
-            pretrained_backbone=args.pretrained_backbone,
-            max_ellipses=args.max_ellipses,
-            use_huber=args.use_huber,
-            huber_delta=args.huber_delta,
-            eps=args.eps
-        )
+        network = MultiEllipseNet(pretrained=args.pretrained_backbone, max_ellipses=args.max_ellipses, ranking_strategy=args.ranking_strategy)
     else:
         raise ValueError(f"Unknown model type: {args.model_type}")
+
+    # Unified Lightning model with all parameters
+    model = UnifiedEllipseLitModule(
+        network=network,
+        lr=args.lr,
+        weight_decay=args.wd,
+        lambda_reg=args.lambda_reg,
+        w_center=args.w_center,
+        w_axes=args.w_axes,
+        w_angle=args.w_angle,
+        circularity_weight=args.circularity_weight,
+        min_circularity_weight=args.min_circularity_weight,
+        training_phase=args.training_phase,
+        angle_warmup_epochs=args.angle_warmup_epochs,
+        circularity_threshold=args.loss_circularity_threshold,
+        use_huber=args.use_huber,
+        huber_delta=args.huber_delta,
+        eps=args.eps,
+        lambda_ranking=args.lambda_ranking,
+        max_ellipses=args.max_ellipses
+    )
 
     # --- TensorBoard logger + useful callbacks ---
     logger = TensorBoardLogger(
