@@ -148,13 +148,14 @@ class LightningEllipseEvaluator:
         
         return model
     
-    def evaluate_model(self, model_name: str, use_comprehensive_metrics: bool = True) -> Dict:
+    def evaluate_model(self, model_name: str, use_comprehensive_metrics: bool = True, collect_samples: bool = False) -> Dict:
         """
         Evaluate a single model using comprehensive metrics.
         
         Args:
             model_name: Name of the model to evaluate
             use_comprehensive_metrics: Whether to use comprehensive metrics or Lightning's built-in metrics
+            collect_samples: Whether to collect best/worst samples for visualization
             
         Returns:
             Dictionary containing evaluation results
@@ -165,11 +166,11 @@ class LightningEllipseEvaluator:
         model = self.models[model_name]['model']
         
         if use_comprehensive_metrics:
-            return self._evaluate_with_comprehensive_metrics(model, model_name)
+            return self._evaluate_with_comprehensive_metrics(model, model_name, collect_samples)
         else:
             return self._evaluate_with_lightning_metrics(model)
     
-    def _evaluate_with_comprehensive_metrics(self, model: EllipseLitModule, model_name: str) -> Dict:
+    def _evaluate_with_comprehensive_metrics(self, model: EllipseLitModule, model_name: str, collect_samples: bool = False) -> Dict:
         """Evaluate model using comprehensive metrics from the model itself."""
         # Set model to evaluation mode
         model.eval()
@@ -178,6 +179,10 @@ class LightningEllipseEvaluator:
         
         # Reset model's comprehensive metrics
         model.comprehensive_metrics.reset()
+        
+        # Initialize sample collection if requested
+        if collect_samples:
+            all_samples = []
         
         with torch.no_grad():
             for batch_idx, batch in enumerate(self.loader):
@@ -203,6 +208,12 @@ class LightningEllipseEvaluator:
                     image_wh=img_wh,
                     compute_shape_metrics=self.compute_shape_metrics
                 )
+                
+                # Collect samples for visualization if requested
+                if collect_samples:
+                    self._collect_samples_for_visualization(
+                        xb, yb_cls, yb_reg, img_wh, logits, reg, all_samples
+                    )
         
         # Get comprehensive metrics from the model
         results = model.get_comprehensive_metrics()
@@ -213,6 +224,10 @@ class LightningEllipseEvaluator:
             'checkpoint_path': self.models[model_name]['checkpoint_path'],
             'evaluation_type': 'comprehensive'
         }
+        
+        # Add samples if collected
+        if collect_samples:
+            results['samples'] = self._process_collected_samples(all_samples)
         
         return results
     
@@ -404,3 +419,63 @@ class LightningEllipseEvaluator:
         comparison['best_models'] = best_models
         
         return comparison
+    
+    def _collect_samples_for_visualization(self, xb, yb_cls, yb_reg, img_wh, logits, reg, all_samples):
+        """Collect samples for best/worst visualization."""
+        from ellipse_classifier.multi_ellipse_model import soft_dice_loss, create_ellipse_mask
+        
+        # Only collect ellipse samples
+        ellipse_mask = (yb_cls == 1)
+        if ellipse_mask.sum() == 0:
+            return
+            
+        # Get ellipse samples
+        sel_imgs = xb[ellipse_mask]
+        sel_pred = reg[ellipse_mask]
+        sel_tgt = yb_reg[ellipse_mask]
+        sel_wh = img_wh[ellipse_mask]
+        
+        for i in range(sel_pred.shape[0]):
+            try:
+                # Create masks for predicted and ground truth ellipses
+                pred_mask = create_ellipse_mask(sel_pred[i:i+1], device=sel_pred.device)[0]  # [H, W]
+                gt_mask = create_ellipse_mask(sel_tgt[i:i+1], device=sel_pred.device)[0]  # [H, W]
+                
+                # Compute soft Dice loss (lower is better)
+                dice_loss = soft_dice_loss(pred_mask.unsqueeze(0), gt_mask.unsqueeze(0))
+                dice_score = 1.0 - dice_loss.item()  # Convert to score (higher is better)
+                
+                sample = {
+                    "dice_score": dice_score,
+                    "dice_loss": dice_loss.item(),
+                    "img": sel_imgs[i].detach().cpu(),  # (C,H,W) in [0,1]
+                    "pred": sel_pred[i].detach().cpu(),  # (6,)
+                    "tgt": sel_tgt[i].detach().cpu(),  # (6,)
+                    "wh": sel_wh[i].detach().cpu(),  # (2,)
+                }
+                all_samples.append(sample)
+            except Exception as e:
+                # Skip samples that fail to process
+                continue
+    
+    def _process_collected_samples(self, all_samples):
+        """Process collected samples to get best/worst samples."""
+        if not all_samples:
+            return {'best_samples': [], 'worst_samples': []}
+        
+        # Sort by dice score
+        all_samples.sort(key=lambda x: x['dice_score'], reverse=True)
+        
+        # Get best and worst 5%
+        n_samples = len(all_samples)
+        n_best = max(1, int(n_samples * 0.05))
+        n_worst = max(1, int(n_samples * 0.05))
+        
+        best_samples = all_samples[:n_best]
+        worst_samples = all_samples[-n_worst:]
+        
+        return {
+            'best_samples': best_samples,
+            'worst_samples': worst_samples,
+            'total_samples': n_samples
+        }

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List
 import matplotlib.pyplot as plt
 try:
-    import seaborn as sns
+import seaborn as sns
     HAS_SEABORN = True
 except ImportError:
     HAS_SEABORN = False
@@ -41,7 +41,7 @@ def generate_html_report(results: Dict[str, Dict], output_path: str, dataset_inf
     
     if has_comprehensive:
         return _generate_comprehensive_html_report(results, output_path, dataset_info)
-    else:
+        else:
         return _generate_lightning_html_report(results, output_path, dataset_info)
 
 def _generate_comprehensive_html_report(results: Dict[str, Dict], output_path: str, dataset_info: Dict):
@@ -176,6 +176,9 @@ def _generate_comprehensive_html_content(results: Dict[str, Dict], summary_data:
     # Generate best models section
     best_models_html = _generate_best_models_section(best_accuracy, best_f1, best_pr_auc, 
                                                    best_center_error, best_angle_error, best_iou)
+    
+    # Generate image collage section
+    image_collage_html = _generate_image_collage_section(results)
     
     # Generate comprehensive HTML
     html_content = f"""
@@ -441,6 +444,8 @@ def _generate_comprehensive_html_content(results: Dict[str, Dict], summary_data:
             
             {best_models_html}
             
+            {image_collage_html}
+            
             <div class="dataset-info">
                 <h3>📈 Dataset Information</h3>
                 <p><strong>Total Samples:</strong> {dataset_info.get('total_samples', 0)}</p>
@@ -541,8 +546,8 @@ def _generate_model_detailed_metrics(model_name: str, result: Dict) -> str:
             </div>
         </div>
         """
-    
-    # Shape overlap metrics
+
+                        # Shape overlap metrics
     if 'shape_overlap' in result and result['shape_overlap']['mask_iou_mean'] > 0:
         shape = result['shape_overlap']
         html += f"""
@@ -665,7 +670,7 @@ def _generate_lightning_html_report(results: Dict[str, Dict], output_path: str, 
                 'Axis A Error (%)': f"{result['regression']['axes_a_rel_error_pct']:.1f}",
                 'Axis B Error (%)': f"{result['regression']['axes_b_rel_error_pct']:.1f}"
             })
-        else:
+            else:
             row.update({
                 'Center Error (px)': 'N/A',
                 'Angle Error (°)': 'N/A',
@@ -898,7 +903,7 @@ def _generate_lightning_html_report(results: Dict[str, Dict], output_path: str, 
     """
     
     if any(r['regression'] for r in results.values()):
-        html_content += """
+    html_content += """
                                 <th>Center Error (px)</th>
                                 <th>Angle Error (°)</th>
                                 <th>Axis A Error (%)</th>
@@ -995,7 +1000,7 @@ def _generate_lightning_html_report(results: Dict[str, Dict], output_path: str, 
         
         # Add Lightning-specific metrics if available
         if 'lightning_metrics' in result:
-            html_content += """
+    html_content += """
                 <details style="margin-top: 15px;">
                     <summary style="cursor: pointer; font-weight: bold; color: #007bff;">⚡ Lightning Metrics</summary>
                     <div style="margin-top: 10px; background-color: #f8f9fa; padding: 10px; border-radius: 5px;">
@@ -1112,7 +1117,7 @@ def main():
         try:
             evaluator.load_model(model_path, model_name)
             print(f"🚀 Running {eval_type} evaluation for {model_name}...")
-            results[model_name] = evaluator.evaluate_model(model_name, use_comprehensive_metrics=use_comprehensive)
+            results[model_name] = evaluator.evaluate_model(model_name, use_comprehensive_metrics=use_comprehensive, collect_samples=True)
             print(f"✅ {model_name} completed!")
         except Exception as e:
             print(f"❌ Error evaluating {model_name}: {str(e)}")
@@ -1138,6 +1143,320 @@ def main():
     print(f"\n🏆 Best Models:")
     print(f"  📈 Best Accuracy: {best_accuracy[0]} ({best_accuracy[1]['classification']['accuracy']:.3f})")
     print(f"  🎯 Best F1-Score: {best_f1[0]} ({best_f1[1]['classification']['f1_macro']:.3f})")
+
+
+def _generate_image_collage_section(results: Dict[str, Dict]) -> str:
+    """Generate image collage section for best/worst samples."""
+    
+    html = """
+    <div class="image-collage">
+        <h2>🖼️ Best & Worst Sample Visualizations</h2>
+        <p>Visualization of the best and worst performing samples based on Dice score.</p>
+        
+        <div class="collage-container">
+    """
+    
+    # Generate collages for each model
+    for model_name, result in results.items():
+        if 'samples' not in result:
+            continue
+            
+        samples = result['samples']
+        best_samples = samples.get('best_samples', [])
+        worst_samples = samples.get('worst_samples', [])
+        
+        if not best_samples and not worst_samples:
+            continue
+            
+        html += f"""
+            <div class="model-collage">
+                <h3>📊 Model: {model_name}</h3>
+                <p>Total samples: {samples.get('total_samples', 0)} | Best: {len(best_samples)} | Worst: {len(worst_samples)}</p>
+                
+                <div class="samples-grid">
+                    <div class="best-samples">
+                        <h4>🏆 Best 5% Samples (Highest Dice Scores)</h4>
+                        <div class="image-grid">
+        """
+        
+        # Generate best samples
+        for i, sample in enumerate(best_samples[:8]):  # Limit to 8 samples
+            try:
+                # Create image collage
+                img_data = _create_sample_visualization(sample, f"{model_name}_best_{i}")
+                html += f"""
+                            <div class="sample-item">
+                                <img src="data:image/png;base64,{img_data}" alt="Best sample {i}" />
+                                <p class="dice-score">Dice: {sample['dice_score']:.3f}</p>
+                            </div>
+                """
+            except Exception as e:
+                html += f"""
+                            <div class="sample-item error">
+                                <p>Error generating image: {str(e)}</p>
+                            </div>
+                """
+        
+        html += """
+                        </div>
+                    </div>
+                    
+                    <div class="worst-samples">
+                        <h4>⚠️ Worst 5% Samples (Lowest Dice Scores)</h4>
+                        <div class="image-grid">
+        """
+        
+        # Generate worst samples
+        for i, sample in enumerate(worst_samples[:8]):  # Limit to 8 samples
+            try:
+                # Create image collage
+                img_data = _create_sample_visualization(sample, f"{model_name}_worst_{i}")
+                html += f"""
+                            <div class="sample-item">
+                                <img src="data:image/png;base64,{img_data}" alt="Worst sample {i}" />
+                                <p class="dice-score">Dice: {sample['dice_score']:.3f}</p>
+                            </div>
+                """
+            except Exception as e:
+                html += f"""
+                            <div class="sample-item error">
+                                <p>Error generating image: {str(e)}</p>
+                            </div>
+                """
+        
+        html += """
+                        </div>
+                    </div>
+                </div>
+            </div>
+        """
+    
+    html += """
+        </div>
+    </div>
+    
+    <style>
+    .image-collage {
+        margin: 30px 0;
+        padding: 20px;
+        background: #f8f9fa;
+        border-radius: 10px;
+        border: 1px solid #e9ecef;
+    }
+    
+    .collage-container {
+        display: flex;
+        flex-direction: column;
+        gap: 30px;
+    }
+    
+    .model-collage {
+        background: white;
+        padding: 20px;
+        border-radius: 8px;
+        border: 1px solid #dee2e6;
+        margin-bottom: 20px;
+    }
+    
+    .model-collage h3 {
+        color: #495057;
+        margin-bottom: 10px;
+        padding-bottom: 10px;
+        border-bottom: 2px solid #dee2e6;
+    }
+    
+    .samples-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 25px;
+    }
+    
+    .best-samples, .worst-samples {
+        background: #f8f9fa;
+        padding: 15px;
+        border-radius: 8px;
+        border: 1px solid #e9ecef;
+    }
+    
+    .best-samples h4, .worst-samples h4 {
+        color: #495057;
+        margin-bottom: 15px;
+        font-size: 1.1em;
+    }
+    
+    .image-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 15px;
+        padding: 10px;
+    }
+    
+    .sample-item {
+        background: white;
+        padding: 10px;
+        border-radius: 8px;
+        border: 1px solid #dee2e6;
+        text-align: center;
+    }
+    
+    .sample-item img {
+        max-width: 100%;
+        height: auto;
+        border-radius: 4px;
+        border: 1px solid #dee2e6;
+    }
+    
+    .dice-score {
+        margin: 8px 0 0 0;
+        font-weight: bold;
+        color: #495057;
+        font-size: 0.9em;
+    }
+    
+    .sample-item.error {
+        background: #f8d7da;
+        border-color: #f5c6cb;
+        color: #721c24;
+    }
+    
+    .placeholder {
+        padding: 40px 20px;
+        text-align: center;
+        background: #f8f9fa;
+        border: 2px dashed #dee2e6;
+        border-radius: 8px;
+        color: #6c757d;
+    }
+    
+    .placeholder ul {
+        text-align: left;
+        display: inline-block;
+        margin-top: 15px;
+    }
+    </style>
+    """
+    
+    return html
+
+
+def _create_sample_visualization(sample, sample_id):
+    """Create a visualization showing original image and ellipse canvas side by side."""
+    import cv2
+    import numpy as np
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    import torch
+    import math
+    
+    try:
+        # Get sample data
+        img_tensor = sample['img']  # (C, H, W) in [0, 1]
+        pred_reg = sample['pred']  # (6,)
+        tgt_reg = sample['tgt']  # (6,)
+        img_wh = sample['wh']  # (2,)
+        
+        # Convert tensor to numpy
+        img_np = (img_tensor.permute(1, 2, 0).numpy() * 255).astype(np.uint8)
+        pred_reg = pred_reg.numpy()
+        tgt_reg = tgt_reg.numpy()
+        img_wh = img_wh.numpy()
+        
+        # Create ellipse canvas
+        canvas = _draw_ellipses_on_blank_canvas(pred_reg, tgt_reg, img_wh)
+        
+        # Resize images to same height
+        target_height = 150
+        img_resized = cv2.resize(img_np, (target_height, target_height))
+        canvas_resized = cv2.resize(canvas, (target_height, target_height))
+        
+        # Concatenate horizontally
+        combined = np.concatenate([img_resized, canvas_resized], axis=1)
+        
+        # Add labels
+        cv2.putText(combined, "Original", (5, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        cv2.putText(combined, "Ellipses", (target_height + 5, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        
+        # Convert to base64
+        pil_img = Image.fromarray(combined)
+        buffer = BytesIO()
+        pil_img.save(buffer, format='PNG')
+        img_str = base64.b64encode(buffer.getvalue()).decode()
+        
+        return img_str
+        
+    except Exception as e:
+        # Return a placeholder image if generation fails
+        placeholder = np.zeros((150, 300, 3), dtype=np.uint8)
+        cv2.putText(placeholder, f"Error: {str(e)[:20]}", (10, 75), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        pil_img = Image.fromarray(placeholder)
+        buffer = BytesIO()
+        pil_img.save(buffer, format='PNG')
+        img_str = base64.b64encode(buffer.getvalue()).decode()
+        return img_str
+
+
+def _draw_ellipses_on_blank_canvas(pred_reg, tgt_reg, img_wh, canvas_size=150):
+    """Draw ellipses on blank canvas with proper scaling."""
+    import cv2
+    import numpy as np
+    import math
+    
+    W, H = int(img_wh[0]), int(img_wh[1])
+
+    def denorm_xy(xn, yn):
+        # Convert from [0,1] normalized coordinates back to pixel coordinates
+        cx = float(xn * W)
+        cy = float(yn * H)
+        return cx, cy
+
+    def axes_pix(la, lb):
+        # Convert from log-space back to pixel values
+        a_norm = float(np.exp(la))  # a/W
+        b_norm = float(np.exp(lb))  # b/H
+        a_pix = a_norm * W  # Convert to actual pixels
+        b_pix = b_norm * H  # Convert to actual pixels
+        return a_pix, b_pix
+
+    def deg_from_sc(s, c):
+        # Model outputs sin(2θ) and cos(2θ), so we need to divide by 2
+        angle_rad = math.atan2(s, c) / 2.0
+        return float(angle_rad * (180.0 / math.pi))
+
+    # pred
+    pcx, pcy = denorm_xy(pred_reg[0], pred_reg[1])
+    pa, pb = axes_pix(pred_reg[2], pred_reg[3])
+    pang = deg_from_sc(pred_reg[4], pred_reg[5])
+    # gt
+    gcx, gcy = denorm_xy(tgt_reg[0], tgt_reg[1])
+    ga, gb = axes_pix(tgt_reg[2], tgt_reg[3])
+    gang = deg_from_sc(tgt_reg[4], tgt_reg[5])
+
+    # Create blank canvas
+    canvas = np.zeros((canvas_size, canvas_size, 3), dtype=np.uint8)
+
+    # Scale coordinates to canvas size
+    scale_x = canvas_size / W
+    scale_y = canvas_size / H
+
+    # Scale ellipse parameters
+    pcx_scaled = pcx * scale_x
+    pcy_scaled = pcy * scale_y
+    pa_scaled = pa * scale_x
+    pb_scaled = pb * scale_y
+
+    gcx_scaled = gcx * scale_x
+    gcy_scaled = gcy * scale_y
+    ga_scaled = ga * scale_x
+    gb_scaled = gb * scale_y
+
+    # Draw both ellipses on the same canvas
+    cv2.ellipse(canvas, (int(gcx_scaled), int(gcy_scaled)), (int(ga_scaled), int(gb_scaled)), gang, 0, 360,
+                (0, 255, 0), 2, cv2.LINE_AA)  # Green for ground truth
+    cv2.ellipse(canvas, (int(pcx_scaled), int(pcy_scaled)), (int(pa_scaled), int(pb_scaled)), pang, 0, 360,
+                (255, 0, 0), 2, cv2.LINE_AA)  # Red for prediction
+
+    return canvas
 
 
 if __name__ == "__main__":
