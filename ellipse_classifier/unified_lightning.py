@@ -238,14 +238,21 @@ class UnifiedEllipseLitModule(pl.LightningModule):
                 sel_tgt = reg_target[ellipse_mask]
                 sel_wh = img_wh[ellipse_mask]
                 
-                # Compute regression loss for each sample
-                from ellipse_classifier.losses import regression_loss_v2
-                mask = torch.ones_like(yb_cls[ellipse_mask], dtype=torch.float32)
-                sel_loss, _, _, _ = regression_loss_v2(sel_pred, sel_tgt, mask)
+                # Compute soft Dice score for each sample
+                from ellipse_classifier.multi_ellipse_model import soft_dice_loss, create_ellipse_mask
                 
-                for i in range(sel_loss.shape[0]):
+                for i in range(sel_pred.shape[0]):
+                    # Create masks for predicted and ground truth ellipses
+                    pred_mask = create_ellipse_mask(sel_pred[i:i+1], device=sel_pred.device)[0]  # [H, W]
+                    gt_mask = create_ellipse_mask(sel_tgt[i:i+1], device=sel_pred.device)[0]  # [H, W]
+                    
+                    # Compute soft Dice loss (lower is better)
+                    dice_loss = soft_dice_loss(pred_mask.unsqueeze(0), gt_mask.unsqueeze(0))
+                    dice_score = 1.0 - dice_loss.item()  # Convert to score (higher is better)
+                    
                     item = {
-                        "loss": float(sel_loss[i].cpu().item()),
+                        "dice_score": dice_score,  # Higher is better
+                        "dice_loss": dice_loss.item(),  # Lower is better
                         "img": sel_imgs[i].detach().cpu(),  # (C,H,W) in [0,1]
                         "pred": sel_pred[i].detach().cpu(),  # (6,)
                         "tgt": sel_tgt[i].detach().cpu(),  # (6,)
@@ -384,10 +391,10 @@ class UnifiedEllipseLitModule(pl.LightningModule):
 
     def _log_sample_images(self):
         """Log sample images with predictions."""
-        # Process worst items (highest loss)
+        # Process worst items (lowest dice score)
         worst_items = self._worst_items
         if len(worst_items) > 0:
-            worst_items.sort(key=lambda d: d["loss"], reverse=True)
+            worst_items.sort(key=lambda d: d["dice_score"], reverse=False)  # Sort by dice score ascending
             k_worst = max(1, int(len(worst_items) * self.worst_frac))
             k_worst = min(k_worst, self.worst_max_log)
             worst_picked = worst_items[:k_worst]
@@ -399,13 +406,13 @@ class UnifiedEllipseLitModule(pl.LightningModule):
             for it in worst_picked:
                 # Create blank canvas with ellipses drawn
                 canvas_img = self._draw_ellipses_on_blank_canvas(it["pred"], it["tgt"], it["wh"])
-                cv2.putText(canvas_img, f"reg={it['loss']:.3f}", (8, 22),
+                cv2.putText(canvas_img, f"dice={it['dice_score']:.3f}", (8, 22),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
                 worst_ellipse_canvas_rendered.append(torch.from_numpy(canvas_img).permute(2, 0, 1).float() / 255.0)
 
                 # Get original image without any ellipses
                 original_img = self._get_original_image(it["img"])
-                cv2.putText(original_img, f"reg={it['loss']:.3f}", (8, 22),
+                cv2.putText(original_img, f"dice={it['dice_score']:.3f}", (8, 22),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
                 worst_original_images_rendered.append(torch.from_numpy(original_img).permute(2, 0, 1).float() / 255.0)
 
@@ -418,10 +425,10 @@ class UnifiedEllipseLitModule(pl.LightningModule):
             self.logger.experiment.add_image("val/worst5pct_original_images", worst_original_grid,
                                              global_step=self.current_epoch)
 
-        # Process best items (lowest loss)
+        # Process best items (highest dice score)
         best_items = self._best_items
         if len(best_items) > 0:
-            best_items.sort(key=lambda d: d["loss"], reverse=False)  # Sort ascending for best
+            best_items.sort(key=lambda d: d["dice_score"], reverse=True)  # Sort by dice score descending
             k_best = max(1, int(len(best_items) * self.best_frac))
             k_best = min(k_best, self.best_max_log)
             best_picked = best_items[:k_best]
@@ -433,13 +440,13 @@ class UnifiedEllipseLitModule(pl.LightningModule):
             for it in best_picked:
                 # Create blank canvas with ellipses drawn
                 canvas_img = self._draw_ellipses_on_blank_canvas(it["pred"], it["tgt"], it["wh"])
-                cv2.putText(canvas_img, f"reg={it['loss']:.3f}", (8, 22),
+                cv2.putText(canvas_img, f"dice={it['dice_score']:.3f}", (8, 22),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
                 best_ellipse_canvas_rendered.append(torch.from_numpy(canvas_img).permute(2, 0, 1).float() / 255.0)
 
                 # Get original image without any ellipses
                 original_img = self._get_original_image(it["img"])
-                cv2.putText(original_img, f"reg={it['loss']:.3f}", (8, 22),
+                cv2.putText(original_img, f"dice={it['dice_score']:.3f}", (8, 22),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
                 best_original_images_rendered.append(torch.from_numpy(original_img).permute(2, 0, 1).float() / 255.0)
 
