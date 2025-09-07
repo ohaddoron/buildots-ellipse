@@ -134,11 +134,17 @@ class LightningEllipseEvaluator:
             if model_type == "single":
                 # Try unified interface first
                 try:
+                    # Create the network first, then load the unified module
+                    network = EllipseNet()
                     model = UnifiedEllipseLitModule.load_from_checkpoint(
                         checkpoint_path,
+                        network=network,
                         map_location=self.device
                     )
-                except Exception:
+                    print(f"✅ Loaded {model_name} with UnifiedEllipseLitModule")
+                except Exception as e:
+                    print(f"⚠️ Failed to load {model_name} with UnifiedEllipseLitModule: {e}")
+                    print(f"🔄 Falling back to EllipseLitModule...")
                     # Fall back to old separate module
                     model = EllipseLitModule.load_from_checkpoint(
                         checkpoint_path,
@@ -147,11 +153,20 @@ class LightningEllipseEvaluator:
             elif model_type == "multi":
                 # Try unified interface first
                 try:
+                    # Create the network first, then load the unified module
+                    # Try to get ranking strategy from checkpoint hyperparameters
+                    checkpoint = torch.load(checkpoint_path, map_location=self.device)
+                    ranking_strategy = checkpoint.get('hyper_parameters', {}).get('ranking_strategy', 'learned')
+                    network = MultiEllipseNet(ranking_strategy=ranking_strategy)
                     model = UnifiedEllipseLitModule.load_from_checkpoint(
                         checkpoint_path,
+                        network=network,
                         map_location=self.device
                     )
-                except Exception:
+                    print(f"✅ Loaded {model_name} with UnifiedEllipseLitModule")
+                except Exception as e:
+                    print(f"⚠️ Failed to load {model_name} with UnifiedEllipseLitModule: {e}")
+                    print(f"🔄 Falling back to MultiEllipseLitModule...")
                     # Fall back to old separate module
                     model = MultiEllipseLitModule.load_from_checkpoint(
                         checkpoint_path,
