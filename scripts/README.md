@@ -51,6 +51,18 @@ python3 scripts/example_lightning_comprehensive_evaluation.py
 python3 scripts/example_evaluation.py
 ```
 
+### `example_multi_ellipse_training.py`
+**Multi-ellipse training example**
+- Demonstrates training the new multi-ellipse model
+- Shows configuration for detecting up to 3 ellipses
+- Includes ranking loss and soft Dice loss setup
+- Maintains same interface as single ellipse model
+
+**Usage:**
+```bash
+python3 scripts/example_multi_ellipse_training.py
+```
+
 ## 🛠️ **Utility Scripts**
 
 ### `prepare_manifest.py`
@@ -82,12 +94,21 @@ python3 scripts/create_train_val_split.py --help
    pip install -r requirements.txt
    ```
 
-2. **Run comprehensive HTML report:**
+2. **Train a model:**
+   ```bash
+   # Single ellipse model
+   python3 ellipse_classifier/train.py --train-manifest images/train.txt --val-manifest images/val.txt
+   
+   # Multi-ellipse model
+   python3 ellipse_classifier/train.py --train-manifest images/train.txt --val-manifest images/val.txt --model-type multi
+   ```
+
+3. **Run comprehensive HTML report:**
    ```bash
    python3 scripts/example_comprehensive_html_report.py
    ```
 
-3. **View the generated report:**
+4. **View the generated report:**
    - Open `comprehensive_evaluation_report.html` in your browser
 
 ## 📋 **Requirements**
