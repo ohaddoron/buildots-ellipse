@@ -251,8 +251,10 @@ class MultiEllipseLitModule(pl.LightningModule):
             self.val_axes_rel_a.update(axes_rel_a.mean())
             self.val_axes_rel_b.update(axes_rel_b.mean())
 
-            # Angle error
-            angle_err = angle_mae_deg(reg_ellipse, yb_reg_ellipse)
+            # Angle error (using 180° symmetric version)
+            pred_sin, pred_cos = reg_ellipse[:, 4], reg_ellipse[:, 5]
+            gt_sin, gt_cos = yb_reg_ellipse[:, 4], yb_reg_ellipse[:, 5]
+            angle_err = angle_mae_deg180(pred_sin, pred_cos, gt_sin, gt_cos)
             self.val_angle_deg.update(angle_err)
 
         # Update comprehensive metrics if enabled
