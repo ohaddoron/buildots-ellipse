@@ -135,11 +135,17 @@ class UnifiedEllipseLitModule(pl.LightningModule):
                 # Recursively flatten nested dictionaries
                 nested = self._flatten_metrics_dict(value, f"{prefix}{key}_")
                 flattened.update(nested)
+            elif isinstance(value, (list, tuple, np.ndarray)):
+                # Skip non-scalar collections that can't be logged
+                # These are typically confusion matrices or other complex structures
+                continue
             else:
                 # Convert tensors to scalars
                 if isinstance(value, torch.Tensor):
                     value = value.item()
-                flattened[f"{prefix}{key}"] = value
+                # Only log scalar values
+                if isinstance(value, (int, float, bool)):
+                    flattened[f"{prefix}{key}"] = value
         return flattened
 
     def training_step(self, batch, batch_idx):
