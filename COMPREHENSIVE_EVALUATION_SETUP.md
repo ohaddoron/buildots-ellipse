@@ -40,7 +40,11 @@ ellipse-classifier/
 │   ├── evaluate_models.py       # ✅ Required
 │   ├── lightning_evaluator.py   # ✅ Required
 │   └── evaluator.py             # ✅ Required
-├── example_comprehensive_html_report.py  # ✅ Main script
+├── scripts/
+│   ├── example_comprehensive_html_report.py  # ✅ Main script
+│   ├── example_comprehensive_evaluation.py
+│   ├── example_lightning_comprehensive_evaluation.py
+│   └── example_evaluation.py
 ├── requirements.txt             # ✅ Required
 ├── pyproject.toml              # ✅ Required
 └── README.md                   # ✅ Documentation
@@ -60,7 +64,7 @@ pip install -r requirements.txt
 
 #### **3. Run the Script**
 ```bash
-python3 example_comprehensive_html_report.py
+python3 scripts/example_comprehensive_html_report.py
 ```
 
 ### 📊 **What Gets Generated**
@@ -105,7 +109,7 @@ The script will create:
 
 ### ⚙️ **Configuration Options**
 
-You can modify `example_comprehensive_html_report.py` to:
+You can modify `scripts/example_comprehensive_html_report.py` to:
 - Change model checkpoint paths
 - Adjust manifest file path
 - Modify image root directory
