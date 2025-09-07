@@ -18,6 +18,7 @@ from sklearn.metrics import (
 )
 
 from .model_lightning import EllipseLitModule
+from .multi_ellipse_lightning import MultiEllipseLitModule
 from .data import EllipseDataset
 from torch.utils.data import DataLoader
 
@@ -89,13 +90,14 @@ class LightningEllipseEvaluator:
             enable_model_summary=False
         )
         
-    def load_model(self, checkpoint_path: str, model_name: str = None) -> EllipseLitModule:
+    def load_model(self, checkpoint_path: str, model_name: str = None, model_type: str = "auto") -> Union[EllipseLitModule, MultiEllipseLitModule]:
         """
         Load a trained Lightning model from checkpoint.
         
         Args:
             checkpoint_path: Path to the Lightning checkpoint
             model_name: Name for the model (defaults to checkpoint filename)
+            model_type: Model type ("single", "multi", or "auto" to detect from checkpoint)
             
         Returns:
             Loaded Lightning model
@@ -105,12 +107,36 @@ class LightningEllipseEvaluator:
             
         if not os.path.exists(checkpoint_path):
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
-            
+        
+        # Auto-detect model type from checkpoint if needed
+        if model_type == "auto":
+            try:
+                # Try to load as single ellipse model first
+                checkpoint = torch.load(checkpoint_path, map_location='cpu')
+                hyperparameters = checkpoint.get('hyper_parameters', {})
+                
+                # Check if it's a multi-ellipse model by looking for max_ellipses parameter
+                if 'max_ellipses' in hyperparameters:
+                    model_type = "multi"
+                else:
+                    model_type = "single"
+            except Exception:
+                # Default to single if detection fails
+                model_type = "single"
+        
         # Load model using Lightning's load_from_checkpoint
-        model = EllipseLitModule.load_from_checkpoint(
-            checkpoint_path,
-            map_location=self.device
-        )
+        if model_type == "single":
+            model = EllipseLitModule.load_from_checkpoint(
+                checkpoint_path,
+                map_location=self.device
+            )
+        elif model_type == "multi":
+            model = MultiEllipseLitModule.load_from_checkpoint(
+                checkpoint_path,
+                map_location=self.device
+            )
+        else:
+            raise ValueError(f"Unknown model type: {model_type}")
         
         # Set to evaluation mode
         model.eval()

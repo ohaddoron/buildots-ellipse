@@ -9,6 +9,7 @@ from torch.utils.data import DataLoader
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ellipse_classifier.data import EllipseDataset
 from ellipse_classifier.model_lightning import EllipseLitModule
+from ellipse_classifier.multi_ellipse_lightning import MultiEllipseLitModule
 
 
 def main():
@@ -40,6 +41,10 @@ def main():
                    default="canny", help="Method for gradient cleaning")
     
     # Model parameters
+    p.add_argument("--model-type", choices=["single", "multi"], default="single",
+                   help="Model type: 'single' for single ellipse detection, 'multi' for multi-ellipse with ranking")
+    p.add_argument("--max-ellipses", type=int, default=3,
+                   help="Maximum number of ellipses to detect (only for multi-ellipse model)")
     p.add_argument("--pretrained-backbone", action="store_true", default=True,
                    help="Use pretrained backbone (default: True)")
     p.add_argument("--no-pretrained-backbone", dest="pretrained_backbone", action="store_false",
@@ -50,6 +55,8 @@ def main():
     p.add_argument("--w-center", type=float, default=1.0, help="Center loss weight")
     p.add_argument("--w-axes", type=float, default=1.0, help="Axes loss weight")
     p.add_argument("--w-angle", type=float, default=1.0, help="Angle loss weight")
+    p.add_argument("--lambda-ranking", type=float, default=0.5, 
+                   help="Ranking loss weight (only for multi-ellipse model)")
     p.add_argument("--use-huber", action="store_true", help="Use Huber loss instead of MSE")
     p.add_argument("--huber-delta", type=float, default=1.0, help="Huber loss delta parameter")
     p.add_argument("--eps", type=float, default=1e-8, help="Numerical stability epsilon")
@@ -116,23 +123,46 @@ def main():
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, num_workers=args.num_workers)
 
     # Lightning model with all parameters
-    model = EllipseLitModule(
-        lr=args.lr,
-        weight_decay=args.wd,
-        lambda_reg=args.lambda_reg,
-        w_center=args.w_center,
-        w_axes=args.w_axes,
-        w_angle=args.w_angle,
-        circularity_weight=args.circularity_weight,
-        min_circularity_weight=args.min_circularity_weight,
-        training_phase=args.training_phase,
-        angle_warmup_epochs=args.angle_warmup_epochs,
-        circularity_threshold=args.loss_circularity_threshold,
-        pretrained_backbone=args.pretrained_backbone,
-        use_huber=args.use_huber,
-        huber_delta=args.huber_delta,
-        eps=args.eps
-    )
+    if args.model_type == "single":
+        model = EllipseLitModule(
+            lr=args.lr,
+            weight_decay=args.wd,
+            lambda_reg=args.lambda_reg,
+            w_center=args.w_center,
+            w_axes=args.w_axes,
+            w_angle=args.w_angle,
+            circularity_weight=args.circularity_weight,
+            min_circularity_weight=args.min_circularity_weight,
+            training_phase=args.training_phase,
+            angle_warmup_epochs=args.angle_warmup_epochs,
+            circularity_threshold=args.loss_circularity_threshold,
+            pretrained_backbone=args.pretrained_backbone,
+            use_huber=args.use_huber,
+            huber_delta=args.huber_delta,
+            eps=args.eps
+        )
+    elif args.model_type == "multi":
+        model = MultiEllipseLitModule(
+            lr=args.lr,
+            weight_decay=args.wd,
+            lambda_reg=args.lambda_reg,
+            w_center=args.w_center,
+            w_axes=args.w_axes,
+            w_angle=args.w_angle,
+            lambda_ranking=args.lambda_ranking,
+            circularity_weight=args.circularity_weight,
+            min_circularity_weight=args.min_circularity_weight,
+            training_phase=args.training_phase,
+            angle_warmup_epochs=args.angle_warmup_epochs,
+            circularity_threshold=args.loss_circularity_threshold,
+            pretrained_backbone=args.pretrained_backbone,
+            max_ellipses=args.max_ellipses,
+            use_huber=args.use_huber,
+            huber_delta=args.huber_delta,
+            eps=args.eps
+        )
+    else:
+        raise ValueError(f"Unknown model type: {args.model_type}")
 
     # --- TensorBoard logger + useful callbacks ---
     logger = TensorBoardLogger(
