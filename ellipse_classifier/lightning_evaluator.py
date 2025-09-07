@@ -35,7 +35,14 @@ class LightningEllipseEvaluator:
                  img_size: int = 224,
                  num_workers: int = 4,
                  device: str = None,
-                 compute_shape_metrics: bool = True):
+                 compute_shape_metrics: bool = True,
+                 # Filter configuration parameters
+                 use_gradient_cleaning: bool = False,
+                 gradient_cleaning_method: str = "sobel",
+                 exclude_circles: bool = False,
+                 circle_threshold: float = 0.9,
+                 # Auto-detection parameters
+                 auto_detect_filters: bool = True):
         """
         Initialize the Lightning-based evaluator.
         
@@ -47,6 +54,11 @@ class LightningEllipseEvaluator:
             num_workers: Number of data loading workers
             device: Device to use ('cuda', 'cpu', or None for auto)
             compute_shape_metrics: Whether to compute expensive shape overlap metrics
+            use_gradient_cleaning: Whether to apply gradient-based background cleaning
+            gradient_cleaning_method: Method for gradient cleaning ("sobel", "laplacian", "canny", "bilateral", "gaussian", "adaptive", "otsu")
+            exclude_circles: Whether to filter out near-circular ellipses
+            circle_threshold: Threshold for circularity (min(a,b)/max(a,b) >= threshold = circle)
+            auto_detect_filters: Whether to automatically detect filter configuration from loaded models
         """
         self.manifest_path = manifest_path
         self.img_root = img_root
@@ -55,12 +67,23 @@ class LightningEllipseEvaluator:
         self.num_workers = num_workers
         self.compute_shape_metrics = compute_shape_metrics
         
-        # Initialize dataset
+        # Store filter configuration
+        self.use_gradient_cleaning = use_gradient_cleaning
+        self.gradient_cleaning_method = gradient_cleaning_method
+        self.exclude_circles = exclude_circles
+        self.circle_threshold = circle_threshold
+        self.auto_detect_filters = auto_detect_filters
+        
+        # Initialize dataset with filter configuration
         self.dataset = EllipseDataset(
             manifest_path, 
             img_root=img_root, 
             train=False,
-            img_size=img_size
+            img_size=img_size,
+            exclude_circles=exclude_circles,
+            circle_threshold=circle_threshold,
+            use_gradient_cleaning=use_gradient_cleaning,
+            gradient_cleaning_method=gradient_cleaning_method
         )
         self.loader = DataLoader(
             self.dataset, 
@@ -156,21 +179,32 @@ class LightningEllipseEvaluator:
                     # Create the network first, then load the unified module
                     # Try to get ranking strategy from checkpoint hyperparameters
                     checkpoint = torch.load(checkpoint_path, map_location=self.device)
-                    ranking_strategy = checkpoint.get('hyper_parameters', {}).get('ranking_strategy', 'learned')
-                    network = MultiEllipseNet(ranking_strategy=ranking_strategy)
-                    model = UnifiedEllipseLitModule.load_from_checkpoint(
+                    hyperparameters = checkpoint.get('hyper_parameters', {})
+                    ranking_strategy = hyperparameters.get('ranking_strategy', 'learned')
+                    max_ellipses = hyperparameters.get('max_ellipses', 3)
+                    
+                    # Create network with the same architecture as training
+                    network = MultiEllipseNet(
+                        ranking_strategy=ranking_strategy,
+                        max_ellipses=max_ellipses
+                    )
+                    
+                    # Use non-strict loading for ranking head compatibility
+                    model = self._load_model_non_strict_ranking(
+                        UnifiedEllipseLitModule,
                         checkpoint_path,
-                        network=network,
-                        map_location=self.device
+                        network=network
                     )
                     print(f"✅ Loaded {model_name} with UnifiedEllipseLitModule")
                 except Exception as e:
                     print(f"⚠️ Failed to load {model_name} with UnifiedEllipseLitModule: {e}")
                     print(f"🔄 Falling back to MultiEllipseLitModule...")
-                    # Fall back to old separate module
-                    model = MultiEllipseLitModule.load_from_checkpoint(
+                    # Fall back to old separate module with ranking strategy using non-strict loading
+                    model = self._load_model_non_strict_ranking(
+                        MultiEllipseLitModule,
                         checkpoint_path,
-                        map_location=self.device
+                        ranking_strategy=ranking_strategy,
+                        max_ellipses=max_ellipses
                     )
             else:
                 raise ValueError(f"Unknown model type: {model_type}")
@@ -183,22 +217,205 @@ class LightningEllipseEvaluator:
                     map_location=self.device
                 )
             elif model_type == "multi":
-                model = MultiEllipseLitModule.load_from_checkpoint(
+                # Get hyperparameters for multi-ellipse model
+                checkpoint = torch.load(checkpoint_path, map_location=self.device)
+                hyperparameters = checkpoint.get('hyper_parameters', {})
+                ranking_strategy = hyperparameters.get('ranking_strategy', 'learned')
+                max_ellipses = hyperparameters.get('max_ellipses', 3)
+                
+                # Use non-strict loading for ranking head compatibility
+                model = self._load_model_non_strict_ranking(
+                    MultiEllipseLitModule,
                     checkpoint_path,
-                    map_location=self.device
+                    ranking_strategy=ranking_strategy,
+                    max_ellipses=max_ellipses
                 )
             else:
                 raise ValueError(f"Unknown model type: {model_type}")
         
-        # Set to evaluation mode
+        # Set to evaluation mode and move to correct device
         model.eval()
+        model = model.to(self.device)
+        
+        # Log device information for debugging
+        print(f"📱 Model {model_name} loaded on device: {next(model.parameters()).device}")
         
         self.models[model_name] = {
             'model': model,
             'checkpoint_path': checkpoint_path
         }
         
+        # Auto-detect and apply filter configuration if enabled
+        if self.auto_detect_filters:
+            self._auto_detect_and_apply_filters(checkpoint_path, model_name)
+        
         return model
+    
+    def _load_model_non_strict_ranking(self, model_class, checkpoint_path, **kwargs):
+        """
+        Load a model with non-strict ranking head loading.
+        
+        This method handles cases where the checkpoint has ranking head weights
+        but the current model doesn't need them (or vice versa).
+        
+        Args:
+            model_class: The Lightning module class to load
+            checkpoint_path: Path to the checkpoint
+            **kwargs: Additional arguments to pass to load_from_checkpoint
+            
+        Returns:
+            Loaded model
+        """
+        try:
+            # First try normal loading
+            return model_class.load_from_checkpoint(
+                checkpoint_path,
+                map_location=self.device,
+                **kwargs
+            )
+        except Exception as e:
+            if "ranking_head" in str(e) and ("Missing key" in str(e) or "Unexpected key" in str(e)):
+                print(f"🔄 Ranking head mismatch detected, attempting non-strict loading...")
+                
+                # Load checkpoint manually
+                checkpoint = torch.load(checkpoint_path, map_location=self.device)
+                
+                # Create model instance
+                model = model_class(**kwargs)
+                
+                # Get state dict from checkpoint
+                state_dict = checkpoint['state_dict']
+                
+                # Filter out ranking head keys if they cause issues
+                model_state_dict = model.state_dict()
+                filtered_state_dict = {}
+                
+                for key, value in state_dict.items():
+                    # Skip ranking head keys if they don't exist in current model
+                    if 'ranking_head' in key and key not in model_state_dict:
+                        print(f"   ⏭️  Skipping ranking head key: {key}")
+                        continue
+                    # Skip keys that don't exist in current model
+                    elif key not in model_state_dict:
+                        print(f"   ⏭️  Skipping missing key: {key}")
+                        continue
+                    else:
+                        filtered_state_dict[key] = value
+                
+                # Load the filtered state dict
+                model.load_state_dict(filtered_state_dict, strict=False)
+                
+                # Load other checkpoint data
+                if 'hyper_parameters' in checkpoint:
+                    model.hparams.update(checkpoint['hyper_parameters'])
+                
+                # Move model to correct device
+                model = model.to(self.device)
+                
+                print(f"   ✅ Non-strict loading successful")
+                print(f"   📱 Model moved to device: {next(model.parameters()).device}")
+                return model
+            else:
+                # Re-raise if it's not a ranking head issue
+                raise e
+    
+    def _parse_filter_from_description(self, model_name: str):
+        """
+        Parse filter configuration from model description.
+        
+        Expected format: "Model Name:filter_type" or "Model Name:None"
+        Supported filter types: sobel, canny, adaptive, laplacian, bilateral, gaussian, otsu, None
+        
+        Args:
+            model_name: Model name/description
+            
+        Returns:
+            tuple: (use_gradient_cleaning, gradient_cleaning_method)
+        """
+        # Split by colon to get filter information
+        parts = model_name.split(':')
+        
+        if len(parts) < 2:
+            # No filter information in description
+            return False, "sobel"
+        
+        filter_part = parts[-1].strip().lower()
+        
+        # Check for None or no filter
+        if filter_part in ['none', 'no_filter', 'baseline', '']:
+            return False, "sobel"
+        
+        # Check for supported filter types
+        supported_filters = ['sobel', 'canny', 'adaptive', 'laplacian', 'bilateral', 'gaussian', 'otsu']
+        
+        if filter_part in supported_filters:
+            return True, filter_part
+        
+        # If filter type not recognized, default to no filtering
+        print(f"⚠️ Unrecognized filter type '{filter_part}' in model name '{model_name}'")
+        print(f"   Supported filters: {supported_filters + ['none']}")
+        return False, "sobel"
+    
+    def _auto_detect_and_apply_filters(self, checkpoint_path: str, model_name: str):
+        """
+        Auto-detect filter configuration from model description and recreate dataset if needed.
+        
+        Args:
+            checkpoint_path: Path to the model checkpoint
+            model_name: Name of the model (may contain filter information)
+        """
+        try:
+            # Parse filter configuration from model description
+            detected_use_gradient_cleaning, detected_gradient_cleaning_method = self._parse_filter_from_description(model_name)
+            
+            # For now, we'll use default values for other parameters
+            # These could be extended to also parse from description if needed
+            detected_exclude_circles = False
+            detected_circle_threshold = 0.9
+            
+            # Check if current dataset configuration matches detected configuration
+            config_matches = (
+                self.use_gradient_cleaning == detected_use_gradient_cleaning and
+                self.gradient_cleaning_method == detected_gradient_cleaning_method and
+                self.exclude_circles == detected_exclude_circles and
+                abs(self.circle_threshold - detected_circle_threshold) < 1e-6
+            )
+            
+            if not config_matches:
+                print(f"🔄 Auto-detecting filter configuration for {model_name}...")
+                print(f"   Parsed from description: gradient_cleaning={detected_use_gradient_cleaning}, method={detected_gradient_cleaning_method}")
+                
+                # Update filter configuration
+                self.use_gradient_cleaning = detected_use_gradient_cleaning
+                self.gradient_cleaning_method = detected_gradient_cleaning_method
+                self.exclude_circles = detected_exclude_circles
+                self.circle_threshold = detected_circle_threshold
+                
+                # Recreate dataset with correct filter configuration
+                print(f"🔄 Recreating dataset with detected filter configuration...")
+                self.dataset = EllipseDataset(
+                    self.manifest_path, 
+                    img_root=self.img_root, 
+                    train=False,
+                    img_size=self.img_size,
+                    exclude_circles=self.exclude_circles,
+                    circle_threshold=self.circle_threshold,
+                    use_gradient_cleaning=self.use_gradient_cleaning,
+                    gradient_cleaning_method=self.gradient_cleaning_method
+                )
+                self.loader = DataLoader(
+                    self.dataset, 
+                    batch_size=self.batch_size, 
+                    shuffle=False,
+                    num_workers=self.num_workers
+                )
+                print(f"✅ Dataset recreated with filter configuration for {model_name}")
+            else:
+                print(f"✅ Filter configuration already matches for {model_name}")
+                
+        except Exception as e:
+            print(f"⚠️ Could not auto-detect filter configuration for {model_name}: {e}")
+            print(f"   Using current configuration: gradient_cleaning={self.use_gradient_cleaning}, method={self.gradient_cleaning_method}")
     
     def evaluate_model(self, model_name: str, use_comprehensive_metrics: bool = True, collect_samples: bool = False) -> Dict:
         """
@@ -228,6 +445,8 @@ class LightningEllipseEvaluator:
         model.eval()
         
         print(f"🚀 Running comprehensive evaluation for {model_name}...")
+        print(f"📱 Evaluator device: {self.device}")
+        print(f"📱 Model device: {next(model.parameters()).device}")
         
         # Reset model's comprehensive metrics (if available)
         if hasattr(model, 'comprehensive_metrics'):

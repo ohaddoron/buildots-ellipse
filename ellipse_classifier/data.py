@@ -1,13 +1,16 @@
 # ellipse_classifier/data.py
 from __future__ import annotations
 import os
-from typing import List, Dict
+from typing import List, Dict, Optional, Tuple, Union
 from PIL import Image
 import torch
 import numpy as np
 import cv2
 from torch.utils.data import Dataset
 from .transforms import make_train_transforms, make_eval_transforms, normalize_params
+from .config import DataConstants
+from .logger import DataLogger
+from .exceptions import DatasetError, DataProcessingError
 
 
 def _parse_txt_manifest(path: str) -> List[Dict]:
@@ -90,9 +93,9 @@ class EllipseDataset(Dataset):
       Each line: "<path> <True/False>, cx, cy, angle_deg, axis_1, axis_2"
       Header lines like "Training images:" / "Testing images:" are ignored.
     """
-    def __init__(self, manifest: str, img_root: str | None = None,
-                 train: bool = True, img_size: int = 224, 
-                 exclude_circles: bool = False, circle_threshold: float = 0.9,
+    def __init__(self, manifest: str, img_root: Optional[str] = None,
+                 train: bool = True, img_size: int = DataConstants.DEFAULT_IMG_SIZE, 
+                 exclude_circles: bool = False, circle_threshold: float = DataConstants.CIRCULARITY_THRESHOLD_DEFAULT,
                  use_gradient_cleaning: bool = False, gradient_cleaning_method: str = "sobel"):
         """
         Args:
@@ -112,20 +115,31 @@ class EllipseDataset(Dataset):
         self.circle_threshold = circle_threshold
         self.use_gradient_cleaning = use_gradient_cleaning
         self.gradient_cleaning_method = gradient_cleaning_method
+        
+        # Initialize logger
+        self.logger = DataLogger()
 
         # Parse all items first
-        all_items = _parse_txt_manifest(manifest)
+        try:
+            all_items = _parse_txt_manifest(manifest)
+        except Exception as e:
+            raise DatasetError("loading", str(e)) from e
         
         # Filter out circles if requested
         if exclude_circles:
             self.items = self._filter_circles(all_items)
-            print(f"Filtered dataset: {len(all_items)} -> {len(self.items)} items "
-                  f"(excluded {len(all_items) - len(self.items)} circles with threshold {circle_threshold})")
+            self.logger.logger.info(f"Filtered dataset: {len(all_items)} -> {len(self.items)} items "
+                                  f"(excluded {len(all_items) - len(self.items)} circles with threshold {circle_threshold})")
         else:
             self.items = all_items
             
         if len(self.items) == 0:
-            raise ValueError(f"No valid rows parsed from TXT manifest: {manifest}")
+            raise DatasetError("loading", f"No valid rows parsed from TXT manifest: {manifest}")
+        
+        # Log dataset statistics
+        ellipse_count = sum(1 for item in self.items if item["label"] == 1)
+        line_count = len(self.items) - ellipse_count
+        self.logger.dataset_loaded(manifest, len(self.items), ellipse_count, line_count)
     
     def _filter_circles(self, items: List[Dict]) -> List[Dict]:
         """Filter out near-circular ellipses based on axis ratio."""

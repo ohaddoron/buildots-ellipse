@@ -24,10 +24,12 @@ def main():
     
     # Example model configurations (adjust paths as needed)
     models = [
-        "runs/baseline/lightning_logs/version_0/best.ckpt:Baseline Model",
-        "runs/canny/lightning_logs/version_0/best.ckpt:Canny Edge Detection",
-        "runs/sobel/lightning_logs/version_0/best.ckpt:Sobel Edge Detection",
-        "runs/adaptive_cleaning/lightning_logs/version_0/best.ckpt:Adaptive Cleaning"
+        "runs/baseline/lightning_logs/version_1/best.ckpt:Baseline Model:None",
+        "runs/canny/lightning_logs/version_1/best.ckpt:Canny Edge Detection:canny",
+        "runs/sobel/lightning_logs/version_1/best.ckpt:Sobel Edge Detection:sobel",
+        "runs/adaptive_cleaning/lightning_logs/version_2/best.ckpt:Adaptive Cleaning:adaptive",
+        "runs/multi/learned/lightning_logs/version_3/best.ckpt:Multi Learned:None",
+        "runs/multi/largest/lightning_logs/version_3/best.ckpt:Multi Largest:None"
     ]
     
     # Dataset configuration

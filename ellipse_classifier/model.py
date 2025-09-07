@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torchvision import models
 from ellipse_classifier.losses import total_loss
+from ellipse_classifier.config import ModelConstants
 
 class EllipseNet(nn.Module):
     def __init__(self, pretrained: bool = True):
@@ -10,20 +11,24 @@ class EllipseNet(nn.Module):
         vgg = models.vgg16_bn(weights=models.VGG16_BN_Weights.IMAGENET1K_V1 if pretrained else None)
         self.features = vgg.features
         self.avgpool = vgg.avgpool
-        in_feats = 512 * 7 * 7
+        in_feats = ModelConstants.VGG16_OUTPUT_SIZE
         self.shared = nn.Sequential(
             nn.Flatten(),
-            nn.Linear(in_feats, 1028),
+            nn.Linear(in_feats, ModelConstants.SHARED_LAYER_SIZE),
             nn.ReLU(inplace=True),
-            nn.Dropout(0.3),
+            nn.Dropout(ModelConstants.DROPOUT_RATE),
         )
         self.cls_head = nn.Sequential(
-            nn.Linear(1028, 256), nn.ReLU(inplace=True), nn.Dropout(0.2),
-            nn.Linear(256, 2)
+            nn.Linear(ModelConstants.SHARED_LAYER_SIZE, ModelConstants.CLASSIFICATION_LAYER_SIZE), 
+            nn.ReLU(inplace=True), 
+            nn.Dropout(ModelConstants.DROPOUT_RATE_HEAD),
+            nn.Linear(ModelConstants.CLASSIFICATION_LAYER_SIZE, 2)
         )
         self.reg_head = nn.Sequential(
-            nn.Linear(1028, 256), nn.ReLU(inplace=True), nn.Dropout(0.2),
-            nn.Linear(256, 6)
+            nn.Linear(ModelConstants.SHARED_LAYER_SIZE, ModelConstants.REGRESSION_LAYER_SIZE), 
+            nn.ReLU(inplace=True), 
+            nn.Dropout(ModelConstants.DROPOUT_RATE_HEAD),
+            nn.Linear(ModelConstants.REGRESSION_LAYER_SIZE, ModelConstants.ELLIPSE_PARAMS)
         )
 
     def forward(self, x):

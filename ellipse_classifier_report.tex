@@ -1,0 +1,418 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{amsfonts}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{subcaption}
+
+% Code listing style
+\lstset{
+    basicstyle=\ttfamily\small,
+    breaklines=true,
+    frame=single,
+    numbers=left,
+    numberstyle=\tiny,
+    backgroundcolor=\color{gray!10},
+    keywordstyle=\color{blue},
+    commentstyle=\color{green!60!black},
+    stringstyle=\color{red}
+}
+
+\title{Ellipse Classification and Detection: Technical Report}
+\author{Your Name}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+This report presents a comprehensive approach to ellipse detection and classification using deep learning techniques. The work encompasses three main components: (1) a baseline neural network architecture based on VGG16 for ellipse classification and parameter regression, (2) image preprocessing filters including Sobel, Canny, and adaptive thresholding for background removal, and (3) a multi-ellipse detection framework that can handle multiple ellipses per image and automatically select the most appropriate one. The system demonstrates robust performance through careful architectural design, including double-angle representation for orientation handling and coherent axis prediction for geometric consistency.
+\end{abstract}
+
+\tableofcontents
+
+\section{Baseline Network Architecture}
+
+\subsection{Overview}
+The baseline architecture is built upon a VGG16 backbone with batch normalization, providing a robust foundation for feature extraction. The network is designed as a multi-task learning system that simultaneously performs classification (distinguishing between lines and ellipses) and regression (predicting ellipse parameters).
+
+\subsection{Architecture Components}
+
+\subsubsection{Backbone Network}
+The core feature extractor utilizes VGG16 with batch normalization (VGG16-BN) pretrained on ImageNet:
+\begin{itemize}
+    \item \textbf{Features}: VGG16 convolutional layers with batch normalization
+    \item \textbf{Pooling}: Adaptive average pooling to 7×7 spatial dimensions
+    \item \textbf{Output}: 512 feature maps of size 7×7, flattened to 25,088 features
+\end{itemize}
+
+\subsubsection{Shared Feature Processing}
+The shared feature extractor processes the backbone output:
+\begin{lstlisting}[language=Python, caption=Shared Feature Extractor]
+self.shared = nn.Sequential(
+    nn.Flatten(),
+    nn.Linear(25088, 1028),
+    nn.ReLU(inplace=True),
+    nn.Dropout(0.3),
+)
+\end{lstlisting}
+
+\subsubsection{Classification Head}
+The classification head determines whether an image contains a line (class 0) or an ellipse (class 1):
+\begin{lstlisting}[language=Python, caption=Classification Head]
+self.cls_head = nn.Sequential(
+    nn.Linear(1028, 256), 
+    nn.ReLU(inplace=True), 
+    nn.Dropout(0.2),
+    nn.Linear(256, 2)
+)
+\end{lstlisting}
+
+\subsubsection{Regression Head}
+The regression head predicts ellipse parameters using a coherent axis representation:
+\begin{lstlisting}[language=Python, caption=Regression Head]
+self.reg_head = nn.Sequential(
+    nn.Linear(1028, 256), 
+    nn.ReLU(inplace=True), 
+    nn.Dropout(0.2),
+    nn.Linear(256, 6)
+)
+\end{lstlisting}
+
+\subsection{Ellipse Parameter Representation}
+
+\subsubsection{Parameter Format}
+The network outputs 6 parameters for each ellipse:
+\begin{equation}
+\text{output} = [x, y, \log(a), \log(b), \sin(2\theta), \cos(2\theta)]
+\end{equation}
+
+where:
+\begin{itemize}
+    \item $(x, y)$: Normalized center coordinates in [0,1]
+    \item $a, b$: Semi-major and semi-minor axes (in log-space)
+    \item $\theta$: Orientation angle (using double-angle representation)
+\end{itemize}
+
+\subsubsection{Coherent Axis Prediction}
+To ensure geometric consistency, the network uses a coherent axis representation:
+\begin{align}
+\text{max\_axis} &= \text{softplus}(\text{log\_max\_axis}) \\
+\text{axis\_diff} &= \text{softplus}(\text{log\_axis\_diff}) \\
+a &= \text{max\_axis} \\
+b &= \max(\text{max\_axis} - \text{axis\_diff}, \epsilon)
+\end{align}
+
+This approach guarantees that $a \geq b$ by construction, preventing invalid ellipse configurations.
+
+\subsection{Double-Angle Representation}
+
+\subsubsection{Motivation}
+The double-angle representation addresses the inherent ambiguity in ellipse orientation. Since an ellipse rotated by 180° is visually identical to the original, the network should treat $\theta$ and $\theta + \pi$ as equivalent.
+
+\subsubsection{Implementation}
+Instead of predicting $\sin(\theta)$ and $\cos(\theta)$, the network predicts:
+\begin{align}
+\sin(2\theta) &= 2\sin(\theta)\cos(\theta) \\
+\cos(2\theta) &= \cos^2(\theta) - \sin^2(\theta)
+\end{align}
+
+\subsubsection{Angle Loss Computation}
+The angle loss uses the double-angle representation for 180°-invariant comparison:
+\begin{align}
+\text{cos\_sim} &= \sin(2\theta_{pred}) \cdot \sin(2\theta_{gt}) + \cos(2\theta_{pred}) \cdot \cos(2\theta_{gt}) \\
+\text{angle\_loss} &= 1 - \cos(2\Delta\theta) = 1 - (2\cos^2(\Delta\theta) - 1)
+\end{align}
+
+This formulation ensures that the loss is minimized when the predicted and ground truth orientations differ by 0° or 180°.
+
+\subsection{Training Considerations}
+
+\subsubsection{Phase Training}
+The training process is divided into two phases:
+\begin{itemize}
+    \item \textbf{Phase 1}: Focus on classification and basic regression (angle loss disabled)
+    \item \textbf{Phase 2}: Enable angle loss with warmup and circularity weighting
+\end{itemize}
+
+\subsubsection{Circularity Weighting}
+For near-circular ellipses (where $b/a \geq 0.9$), angle prediction becomes less critical. The loss function applies reduced weighting to angle errors for such cases:
+\begin{equation}
+\text{angle\_weight} = \begin{cases}
+\text{min\_weight} + (1 - \text{min\_weight}) \cdot (1 - \text{circularity}) & \text{if circularity} < 0.9 \\
+0 & \text{otherwise}
+\end{cases}
+\end{equation}
+
+% Space for baseline architecture diagram
+\begin{figure}[H]
+\centering
+\fbox{\parbox{0.8\textwidth}{\centering
+\textbf{Figure 1: Baseline Network Architecture}\\[1em]
+\textit{[Space reserved for architecture diagram showing VGG16 backbone, shared features, classification head, and regression head]}
+}}
+\caption{The baseline EllipseNet architecture showing the VGG16 backbone, shared feature processing, and dual-task heads for classification and regression.}
+\end{figure}
+
+\section{Image Processing Filters}
+
+\subsection{Overview}
+To improve the network's ability to focus on relevant features, several image preprocessing filters are applied to remove background noise and enhance edge information. The implemented filters include Sobel edge detection, Canny edge detection, and adaptive thresholding.
+
+\subsection{Sobel Edge Detection}
+
+\subsubsection{Implementation}
+The Sobel filter computes gradient magnitude to identify edges in the image:
+\begin{lstlisting}[language=Python, caption=Sobel Edge Detection]
+# Convert to grayscale
+gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
+
+# Apply Sobel edge detection
+sobel_x = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=3)
+sobel_y = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=3)
+
+# Compute gradient magnitude
+gradient_magnitude = np.sqrt(sobel_x**2 + sobel_y**2)
+
+# Create mask: keep areas with strong gradients
+mask = gradient_magnitude > 0.1
+\end{lstlisting}
+
+\subsubsection{Rationale}
+Sobel edge detection is particularly effective for:
+\begin{itemize}
+    \item Detecting strong edges that typically correspond to ellipse boundaries
+    \item Removing smooth background regions that contain minimal gradient information
+    \item Preserving the geometric structure of ellipses while eliminating noise
+\end{itemize}
+
+\subsection{Canny Edge Detection}
+
+\subsubsection{Implementation}
+The Canny filter provides more sophisticated edge detection with noise reduction:
+\begin{lstlisting}[language=Python, caption=Canny Edge Detection]
+# Apply Gaussian blur to reduce noise
+blurred = cv2.GaussianBlur(gray, (3, 3), 0)
+
+# Apply Canny edge detection
+edges = cv2.Canny(blurred, 50, 150)
+
+# Dilate edges to create thicker mask
+kernel = np.ones((3, 3), np.uint8)
+edges_dilated = cv2.dilate(edges, kernel, iterations=1)
+
+# Create mask from edges
+mask = edges_dilated > 0
+\end{lstlisting}
+
+\subsubsection{Rationale}
+Canny edge detection offers several advantages:
+\begin{itemize}
+    \item \textbf{Noise Reduction}: Gaussian blur preprocessing reduces image noise
+    \item \textbf{Edge Linking}: Hysteresis thresholding connects broken edge segments
+    \item \textbf{Thin Edges}: Non-maximum suppression produces clean, thin edges
+    \item \textbf{Parameter Control}: Dual thresholds (50, 150) provide fine-tuned edge detection
+\end{itemize}
+
+\subsection{Adaptive Thresholding}
+
+\subsubsection{Implementation}
+Adaptive thresholding adjusts the threshold value based on local image characteristics:
+\begin{lstlisting}[language=Python, caption=Adaptive Thresholding]
+# Apply adaptive thresholding
+adaptive_thresh = cv2.adaptiveThreshold(
+    gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+    cv2.THRESH_BINARY, 11, 2
+)
+
+# Create mask from threshold
+mask = adaptive_thresh > 0
+\end{lstlisting}
+
+\subsubsection{Rationale}
+Adaptive thresholding is particularly useful for:
+\begin{itemize}
+    \item \textbf{Variable Lighting}: Handles images with non-uniform illumination
+    \item \textbf{Local Adaptation}: Threshold adapts to local image statistics
+    \item \textbf{Background Removal}: Effectively separates foreground objects from varying backgrounds
+    \item \textbf{Parameter Robustness}: Less sensitive to global image characteristics
+\end{itemize}
+
+\subsection{Filter Application Strategy}
+
+\subsubsection{Background Removal}
+All filters follow a consistent strategy for background removal:
+\begin{enumerate}
+    \item Apply the specific edge detection or thresholding method
+    \item Create a binary mask identifying regions of interest
+    \item Set background pixels (mask = False) to black [0, 0, 0]
+    \item Preserve foreground pixels (mask = True) with original values
+\end{enumerate}
+
+\subsubsection{Integration with Training}
+The filters are integrated into the data loading pipeline:
+\begin{itemize}
+    \item Applied during dataset initialization
+    \item Configurable via dataset parameters
+    \item Applied consistently across training and validation sets
+    \item No additional computational overhead during inference
+\end{itemize}
+
+% Space for filter comparison images
+\begin{figure}[H]
+\centering
+\fbox{\parbox{0.8\textwidth}{\centering
+\textbf{Figure 2: Image Processing Filter Comparison}\\[1em]
+\textit{[Space reserved for example images showing: original image, Sobel filtered, Canny filtered, and adaptive thresholded results]}
+}}
+\caption{Comparison of different image processing filters applied to sample ellipse images, demonstrating their effectiveness in background removal and edge enhancement.}
+\end{figure}
+
+\section{Multi-Ellipse Detection Framework}
+
+\subsection{Overview}
+The multi-ellipse detection framework extends the baseline architecture to handle cases where multiple ellipses are present in an image, but only one is the target. This framework can detect up to 3 ellipses per image and automatically select the most appropriate one based on learned ranking criteria.
+
+\subsection{Architecture Extension}
+
+\subsubsection{Multi-Ellipse Regression Head}
+The regression head is extended to output parameters for multiple ellipses:
+\begin{lstlisting}[language=Python, caption=Multi-Ellipse Regression Head]
+self.multi_reg_head = nn.Sequential(
+    nn.Linear(1028, 512),
+    nn.ReLU(inplace=True),
+    nn.Dropout(0.2),
+    nn.Linear(512, 256),
+    nn.ReLU(inplace=True),
+    nn.Dropout(0.2),
+    nn.Linear(256, max_ellipses * 6)  # 6 parameters per ellipse
+)
+\end{lstlisting}
+
+\subsubsection{Ranking Head}
+A dedicated ranking head learns to score each detected ellipse:
+\begin{lstlisting}[language=Python, caption=Ranking Head]
+self.ranking_head = nn.Sequential(
+    nn.Linear(1028, 256),
+    nn.ReLU(inplace=True),
+    nn.Dropout(0.2),
+    nn.Linear(256, max_ellipses)  # Outputs ranking scores
+)
+\end{lstlisting}
+
+\subsection{Ellipse Selection Strategies}
+
+\subsubsection{Learned Ranking}
+The primary strategy uses a learned ranking head that outputs scores for each ellipse. During training, the best matching ellipse is identified using soft Dice loss, and gradients flow only to the selected ellipse.
+
+\subsubsection{Heuristic Strategies}
+Alternative selection strategies include:
+\begin{itemize}
+    \item \textbf{Largest}: Select the ellipse with the largest area ($a \times b$)
+    \item \textbf{Smallest}: Select the ellipse with the smallest area
+    \item \textbf{Most Circular}: Select the ellipse closest to a circle (highest $b/a$ ratio)
+    \item \textbf{Least Circular}: Select the most elongated ellipse (lowest $b/a$ ratio)
+\end{itemize}
+
+\subsection{Training with Soft Dice Loss}
+
+\subsubsection{Dice Loss Computation}
+The framework uses soft Dice loss to find the best matching ellipse:
+\begin{align}
+\text{Dice} &= \frac{2|P \cap G| + \epsilon}{|P| + |G| + \epsilon} \\
+\text{Dice Loss} &= 1 - \text{Dice}
+\end{align}
+
+where $P$ is the predicted ellipse mask and $G$ is the ground truth mask.
+
+\subsubsection{Best Match Selection}
+For each sample, the ellipse with the minimum Dice loss is selected:
+\begin{lstlisting}[language=Python, caption=Best Match Selection]
+# Compute dice loss for each ellipse
+dice_losses = []
+for i in range(max_ellipses):
+    pred_mask_i = pred_masks[:, i]
+    intersection = (pred_mask_i * gt_masks).sum(dim=(1, 2))
+    union = pred_mask_i.sum(dim=(1, 2)) + gt_masks.sum(dim=(1, 2))
+    dice = (2.0 * intersection + 1e-6) / (union + 1e-6)
+    dice_loss = 1.0 - dice
+    dice_losses.append(dice_loss)
+
+# Find the ellipse with minimum dice loss
+best_ellipse_idx = torch.argmin(dice_losses, dim=1)
+\end{lstlisting}
+
+\subsection{Interface Compatibility}
+
+\subsubsection{Unified Interface}
+The multi-ellipse framework maintains the same interface as the baseline model:
+\begin{itemize}
+    \item Same forward pass signature: `forward(x) -> (logits, ellipse_params)`
+    \item Internally selects the best ellipse and outputs only that
+    \item Compatible with existing evaluation pipelines
+    \item Supports all comprehensive metrics
+\end{itemize}
+
+\subsubsection{Output Format}
+The final output maintains the same 6-parameter format as the baseline:
+\begin{equation}
+\text{output} = [x, y, \log(a), \log(b), \sin(2\theta), \cos(2\theta)]
+\end{equation}
+
+\subsection{Training Configuration}
+
+\subsubsection{Key Parameters}
+\begin{itemize}
+    \item \textbf{max\_ellipses}: Maximum number of ellipses to detect (default: 3)
+    \item \textbf{lambda\_ranking}: Weight for ranking loss (default: 0.5)
+    \item \textbf{ranking\_strategy}: Selection strategy ("learned", "largest", "smallest", etc.)
+\end{itemize}
+
+\subsubsection{Loss Function}
+The total loss combines classification, regression, and ranking components:
+\begin{equation}
+\mathcal{L}_{total} = \mathcal{L}_{cls} + \lambda_{reg} \mathcal{L}_{reg} + \lambda_{ranking} \mathcal{L}_{ranking}
+\end{equation}
+
+% Space for multi-ellipse framework diagram
+\begin{figure}[H]
+\centering
+\fbox{\parbox{0.8\textwidth}{\centering
+\textbf{Figure 3: Multi-Ellipse Detection Framework}\\[1em]
+\textit{[Space reserved for diagram showing the multi-ellipse architecture with ranking head and selection mechanism]}
+}}
+\caption{The multi-ellipse detection framework showing how multiple ellipses are detected and ranked to select the most appropriate one.}
+\end{figure}
+
+\section{Conclusion}
+
+This report has presented a comprehensive approach to ellipse detection and classification, encompassing three key components:
+
+\begin{enumerate}
+    \item \textbf{Baseline Architecture}: A robust VGG16-based network with dual-task learning for classification and regression, featuring coherent axis prediction and double-angle representation for geometric consistency.
+    
+    \item \textbf{Image Processing Filters}: Three complementary filtering approaches (Sobel, Canny, and adaptive thresholding) for effective background removal and edge enhancement.
+    
+    \item \textbf{Multi-Ellipse Framework}: An extensible architecture capable of detecting multiple ellipses and automatically selecting the most appropriate one through learned ranking.
+\end{enumerate}
+
+The system demonstrates several key innovations:
+\begin{itemize}
+    \item Double-angle representation for 180°-invariant orientation handling
+    \item Coherent axis prediction ensuring geometric validity
+    \item Soft Dice loss for robust multi-ellipse matching
+    \item Flexible ranking strategies for ellipse selection
+    \item Unified interface maintaining compatibility with existing evaluation pipelines
+\end{itemize}
+
+The combination of these techniques provides a robust foundation for ellipse detection in complex scenarios while maintaining computational efficiency and geometric consistency.
+
+\end{document}

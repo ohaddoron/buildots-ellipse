@@ -29,6 +29,20 @@ def main():
                    help="Use only Lightning's built-in metrics")
     p.add_argument("--no-shape-metrics", action="store_true", 
                    help="Skip expensive shape overlap metrics")
+    
+    # Filter configuration arguments
+    p.add_argument("--use-gradient-cleaning", action="store_true",
+                   help="Apply gradient-based background cleaning to highlight edges")
+    p.add_argument("--gradient-cleaning-method", 
+                   choices=["sobel", "laplacian", "canny", "bilateral", "gaussian", "adaptive", "otsu"], 
+                   default="sobel", help="Method for gradient cleaning")
+    p.add_argument("--exclude-circles", action="store_true",
+                   help="Filter out near-circular ellipses")
+    p.add_argument("--circle-threshold", type=float, default=0.9,
+                   help="Circularity threshold (min(a,b)/max(a,b) >= threshold = circle)")
+    p.add_argument("--no-auto-detect-filters", dest="auto_detect_filters", action="store_false",
+                   help="Disable automatic filter detection from model checkpoints")
+    
     args = p.parse_args()
 
     # Determine evaluation type
@@ -43,7 +57,13 @@ def main():
         img_root=args.img_root,
         batch_size=args.batch,
         device=args.device,
-        compute_shape_metrics=not args.no_shape_metrics
+        compute_shape_metrics=not args.no_shape_metrics,
+        # Filter configuration
+        use_gradient_cleaning=args.use_gradient_cleaning,
+        gradient_cleaning_method=args.gradient_cleaning_method,
+        exclude_circles=args.exclude_circles,
+        circle_threshold=args.circle_threshold,
+        auto_detect_filters=args.auto_detect_filters
     )
     
     # Load Lightning model

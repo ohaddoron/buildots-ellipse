@@ -49,6 +49,7 @@ class MultiEllipseLitModule(pl.LightningModule):
                  circularity_threshold: float = 0.9,
                  pretrained_backbone: bool = True,
                  max_ellipses: int = 3,
+                 ranking_strategy: str = "learned",  # Ranking strategy for multi-ellipse selection
                  # Additional loss parameters
                  use_huber: bool = False,
                  huber_delta: float = 1.0,
@@ -74,8 +75,13 @@ class MultiEllipseLitModule(pl.LightningModule):
         self.eps = eps
         
         # Use the new multi-ellipse network
-        self.net = MultiEllipseNet(pretrained=pretrained_backbone, max_ellipses=max_ellipses)
+        self.net = MultiEllipseNet(
+            pretrained=pretrained_backbone, 
+            max_ellipses=max_ellipses,
+            ranking_strategy=ranking_strategy
+        )
         self.max_ellipses = max_ellipses
+        self.ranking_strategy = ranking_strategy
 
         # --- classification metrics (2 classes: line=0, ellipse=1)
         self.train_acc = MulticlassAccuracy(num_classes=2)

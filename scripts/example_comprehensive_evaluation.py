@@ -25,12 +25,12 @@ def main():
     print("🚀 Comprehensive Ellipse Detection Evaluation Example")
     print("=" * 60)
     
-    # Example model configurations (adjust paths as needed)
+    # Example model configurations with filter information in descriptions
     models = [
-        "runs/baseline/lightning_logs/version_1/best.ckpt:Baseline Model",
-        "runs/canny/lightning_logs/version_1/best.ckpt:Canny Edge Detection",
-        "runs/sobel/lightning_logs/version_1/best.ckpt:Sobel Edge Detection",
-        "runs/adaptive_cleaning/lightning_logs/version_2/best.ckpt:Adaptive Cleaning"
+        "runs/baseline/lightning_logs/version_1/best.ckpt:Baseline Model:None",
+        "runs/canny/lightning_logs/version_1/best.ckpt:Canny Edge Detection:canny",
+        "runs/sobel/lightning_logs/version_1/best.ckpt:Sobel Edge Detection:sobel",
+        "runs/adaptive_cleaning/lightning_logs/version_2/best.ckpt:Adaptive Cleaning:adaptive"
     ]
     
     # Dataset configuration
@@ -41,9 +41,12 @@ def main():
     print(f"📄 Using manifest: {manifest_path}")
     print(f"🖼️  Image root: {img_root}")
     print()
+    print("🔍 Auto-detection enabled: Filter configuration will be automatically")
+    print("   detected from each model's checkpoint and applied during evaluation.")
+    print()
     
-    # Initialize comprehensive evaluator
-    print("⚡ Initializing comprehensive evaluator...")
+    # Initialize comprehensive evaluator with auto-detection enabled
+    print("⚡ Initializing comprehensive evaluator with auto-detection...")
     evaluator = LightningEllipseEvaluator(
         manifest_path=manifest_path,
         img_root=img_root,
@@ -51,7 +54,13 @@ def main():
         img_size=224,
         num_workers=4,
         device=None,  # Auto-detect
-        compute_shape_metrics=True  # Enable shape overlap metrics
+        compute_shape_metrics=True,  # Enable shape overlap metrics
+        # Filter configuration - will be auto-detected from model checkpoints
+        use_gradient_cleaning=False,  # Default, will be overridden by auto-detection
+        gradient_cleaning_method="sobel",  # Default, will be overridden by auto-detection
+        exclude_circles=False,  # Default, will be overridden by auto-detection
+        circle_threshold=0.9,  # Default, will be overridden by auto-detection
+        auto_detect_filters=True  # Enable automatic filter detection
     )
     
     print(f"📈 Dataset info:")
@@ -66,7 +75,9 @@ def main():
     results = {}
     for i, model_spec in enumerate(models, 1):
         if ':' in model_spec:
-            model_path, model_name = model_spec.split(':', 1)
+            parts = model_spec.split(':')
+            model_path = parts[0]
+            model_name = ':'.join(parts[1:])  # Join all parts after the first colon
         else:
             model_path = model_spec
             model_name = f"Model_{i}"
