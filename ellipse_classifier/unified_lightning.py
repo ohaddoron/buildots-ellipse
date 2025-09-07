@@ -111,6 +111,14 @@ class UnifiedEllipseLitModule(pl.LightningModule):
         if self.use_comprehensive_metrics:
             self.comprehensive_metrics = ComprehensiveEllipseMetrics()
 
+        # --- image logging tracking
+        self._worst_items = []
+        self._best_items = []
+        self.worst_frac = 0.05  # Log worst 5% of items
+        self.best_frac = 0.05   # Log best 5% of items
+        self.worst_max_log = 8  # Maximum number of worst items to log
+        self.best_max_log = 8   # Maximum number of best items to log
+
     def forward(self, x):
         """Forward pass through the network."""
         return self.network(x)
@@ -215,6 +223,36 @@ class UnifiedEllipseLitModule(pl.LightningModule):
                 pred_dict['logits'], pred_dict['reg_pred'], 
                 yb_cls, batch[2], batch[3]
             )
+        
+        # Collect items for image logging (only for ellipse samples)
+        if 'reg_pred' in pred_dict and 'reg_target' in pred_dict:
+            xb, yb_cls, yb_reg, img_wh = batch
+            reg_pred = pred_dict['reg_pred']
+            reg_target = pred_dict['reg_target']
+            
+            # Only collect ellipse samples (where yb_cls == 1)
+            ellipse_mask = (yb_cls == 1)
+            if ellipse_mask.sum() > 0:
+                sel_imgs = xb[ellipse_mask]
+                sel_pred = reg_pred[ellipse_mask]
+                sel_tgt = reg_target[ellipse_mask]
+                sel_wh = img_wh[ellipse_mask]
+                
+                # Compute regression loss for each sample
+                from ellipse_classifier.losses import regression_loss_v2
+                mask = torch.ones_like(yb_cls[ellipse_mask], dtype=torch.float32)
+                sel_loss, _, _, _ = regression_loss_v2(sel_pred, sel_tgt, mask)
+                
+                for i in range(sel_loss.shape[0]):
+                    item = {
+                        "loss": float(sel_loss[i].cpu().item()),
+                        "img": sel_imgs[i].detach().cpu(),  # (C,H,W) in [0,1]
+                        "pred": sel_pred[i].detach().cpu(),  # (6,)
+                        "tgt": sel_tgt[i].detach().cpu(),  # (6,)
+                        "wh": sel_wh[i].detach().cpu(),  # (2,)
+                    }
+                    self._worst_items.append(item)
+                    self._best_items.append(item)
         
         # Log validation metrics
         self.log("val/acc", self.val_acc, on_step=False, on_epoch=True, prog_bar=True)
@@ -346,9 +384,141 @@ class UnifiedEllipseLitModule(pl.LightningModule):
 
     def _log_sample_images(self):
         """Log sample images with predictions."""
-        # This would be implemented to log sample images
-        # For now, we'll leave it as a placeholder
-        pass
+        # Process worst items (highest loss)
+        worst_items = self._worst_items
+        if len(worst_items) > 0:
+            worst_items.sort(key=lambda d: d["loss"], reverse=True)
+            k_worst = max(1, int(len(worst_items) * self.worst_frac))
+            k_worst = min(k_worst, self.worst_max_log)
+            worst_picked = worst_items[:k_worst]
+
+            # Create two different types of collages for worst items
+            worst_ellipse_canvas_rendered = []
+            worst_original_images_rendered = []
+
+            for it in worst_picked:
+                # Create blank canvas with ellipses drawn
+                canvas_img = self._draw_ellipses_on_blank_canvas(it["pred"], it["tgt"], it["wh"])
+                cv2.putText(canvas_img, f"reg={it['loss']:.3f}", (8, 22),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+                worst_ellipse_canvas_rendered.append(torch.from_numpy(canvas_img).permute(2, 0, 1).float() / 255.0)
+
+                # Get original image without any ellipses
+                original_img = self._get_original_image(it["img"])
+                cv2.putText(original_img, f"reg={it['loss']:.3f}", (8, 22),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+                worst_original_images_rendered.append(torch.from_numpy(original_img).permute(2, 0, 1).float() / 255.0)
+
+            # Create separate grids for worst items
+            worst_ellipse_grid = make_grid(worst_ellipse_canvas_rendered, nrow=min(4, k_worst), padding=4)
+            worst_original_grid = make_grid(worst_original_images_rendered, nrow=min(4, k_worst), padding=4)
+
+            self.logger.experiment.add_image("val/worst5pct_ellipse_canvas", worst_ellipse_grid,
+                                             global_step=self.current_epoch)
+            self.logger.experiment.add_image("val/worst5pct_original_images", worst_original_grid,
+                                             global_step=self.current_epoch)
+
+        # Process best items (lowest loss)
+        best_items = self._best_items
+        if len(best_items) > 0:
+            best_items.sort(key=lambda d: d["loss"], reverse=False)  # Sort ascending for best
+            k_best = max(1, int(len(best_items) * self.best_frac))
+            k_best = min(k_best, self.best_max_log)
+            best_picked = best_items[:k_best]
+
+            # Create two different types of collages for best items
+            best_ellipse_canvas_rendered = []
+            best_original_images_rendered = []
+
+            for it in best_picked:
+                # Create blank canvas with ellipses drawn
+                canvas_img = self._draw_ellipses_on_blank_canvas(it["pred"], it["tgt"], it["wh"])
+                cv2.putText(canvas_img, f"reg={it['loss']:.3f}", (8, 22),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+                best_ellipse_canvas_rendered.append(torch.from_numpy(canvas_img).permute(2, 0, 1).float() / 255.0)
+
+                # Get original image without any ellipses
+                original_img = self._get_original_image(it["img"])
+                cv2.putText(original_img, f"reg={it['loss']:.3f}", (8, 22),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+                best_original_images_rendered.append(torch.from_numpy(original_img).permute(2, 0, 1).float() / 255.0)
+
+            # Create separate grids for best items
+            best_ellipse_grid = make_grid(best_ellipse_canvas_rendered, nrow=min(4, k_best), padding=4)
+            best_original_grid = make_grid(best_original_images_rendered, nrow=min(4, k_best), padding=4)
+
+            self.logger.experiment.add_image("val/best5pct_ellipse_canvas", best_ellipse_grid,
+                                             global_step=self.current_epoch)
+            self.logger.experiment.add_image("val/best5pct_original_images", best_original_grid,
+                                             global_step=self.current_epoch)
+
+        # Reset for next epoch
+        self._worst_items = []
+        self._best_items = []
+
+    def _draw_ellipses_on_blank_canvas(self, pred_reg, tgt_reg, wh, canvas_size=224):
+        """Draw ellipses on blank canvas with proper scaling"""
+        W, H = int(wh[0].item()), int(wh[1].item())
+
+        def denorm_xy(xn, yn):
+            # normalize_params uses center_mode="01" by default, so coordinates are in [0,1]
+            # Convert from [0,1] normalized coordinates back to pixel coordinates
+            cx = float(xn * W)
+            cy = float(yn * H)
+            return cx, cy
+
+        def axes_pix(la, lb):  # exp(log a/b) - convert from log-space back to pixel values
+            # la = log(a/W), lb = log(b/H), so exp(la) = a/W, exp(lb) = b/H
+            # To get actual pixel values: a = exp(la) * W, b = exp(lb) * H
+            a_norm = float(torch.exp(la).item())  # a/W
+            b_norm = float(torch.exp(lb).item())  # b/H
+            a_pix = a_norm * W  # Convert to actual pixels
+            b_pix = b_norm * H  # Convert to actual pixels
+            return a_pix, b_pix
+
+        def deg_from_sc(s, c):
+            # Model outputs sin(2θ) and cos(2θ), so we need to divide by 2
+            angle_rad = torch.atan2(s, c).item() / 2.0
+            return float(angle_rad * (180.0 / math.pi))
+
+        # pred
+        pcx, pcy = denorm_xy(pred_reg[0], pred_reg[1])
+        pa, pb = axes_pix(pred_reg[2], pred_reg[3])
+        pang = deg_from_sc(pred_reg[4], pred_reg[5])
+        # gt
+        gcx, gcy = denorm_xy(tgt_reg[0], tgt_reg[1])
+        ga, gb = axes_pix(tgt_reg[2], tgt_reg[3])
+        gang = deg_from_sc(tgt_reg[4], tgt_reg[5])
+
+        # Create blank canvas
+        canvas = np.zeros((canvas_size, canvas_size, 3), dtype=np.uint8)
+
+        # Scale coordinates to canvas size
+        scale_x = canvas_size / W
+        scale_y = canvas_size / H
+
+        # Scale ellipse parameters
+        pcx_scaled = pcx * scale_x
+        pcy_scaled = pcy * scale_y
+        pa_scaled = pa * scale_x
+        pb_scaled = pb * scale_y
+
+        gcx_scaled = gcx * scale_x
+        gcy_scaled = gcy * scale_y
+        ga_scaled = ga * scale_x
+        gb_scaled = gb * scale_y
+
+        # Draw both ellipses on the same canvas
+        cv2.ellipse(canvas, (int(gcx_scaled), int(gcy_scaled)), (int(ga_scaled), int(gb_scaled)), gang, 0, 360,
+                    (0, 255, 0), 2, cv2.LINE_AA)
+        cv2.ellipse(canvas, (int(pcx_scaled), int(pcy_scaled)), (int(pa_scaled), int(pb_scaled)), pang, 0, 360,
+                    (255, 0, 0), 2, cv2.LINE_AA)
+
+        return canvas
+
+    def _get_original_image(self, img_t):
+        """Get the original image without any ellipses drawn"""
+        return (img_t.clamp(0, 1).mul(255).permute(1, 2, 0).cpu().numpy().astype(np.uint8)).copy()
 
     def get_comprehensive_metrics(self):
         """Get comprehensive metrics for evaluation."""
