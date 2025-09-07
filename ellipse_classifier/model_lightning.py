@@ -1,4 +1,5 @@
 import math
+from typing import Dict
 
 import numpy as np
 import torch
@@ -18,6 +19,7 @@ from torchmetrics import MeanMetric
 from ellipse_classifier.metrics import (
     angle_mae_deg, angle_mae_deg180, center_px_error
 )
+from ellipse_classifier.comprehensive_metrics import ComprehensiveEllipseMetrics
 
 
 class EllipseLitModule(pl.LightningModule):
@@ -56,6 +58,10 @@ class EllipseLitModule(pl.LightningModule):
         self.val_axes_rel_a = MeanMetric()
         self.val_axes_rel_b = MeanMetric()
         self.val_angle_deg = MeanMetric()
+
+        # --- comprehensive metrics for detailed evaluation
+        self.comprehensive_metrics = ComprehensiveEllipseMetrics()
+        self.use_comprehensive_metrics = True  # Flag to enable/disable comprehensive metrics
 
         self._worst_items = []
         self._best_items = []
@@ -209,6 +215,17 @@ class EllipseLitModule(pl.LightningModule):
             self.val_axes_rel_b.update(b_rel.mean())
             self.val_angle_deg.update(ang)
 
+        # Update comprehensive metrics if enabled
+        if self.use_comprehensive_metrics:
+            self.comprehensive_metrics.update(
+                logits=logits,
+                reg_predictions=reg,
+                targets_cls=yb_cls,
+                targets_reg=yb_reg,
+                image_wh=img_wh,
+                compute_shape_metrics=False  # Skip expensive shape metrics during training
+            )
+
         # log losses each step (averaged by Lightning over epoch)
         self.log_dict({
             "val/loss": loss,
@@ -275,6 +292,39 @@ class EllipseLitModule(pl.LightningModule):
         self.val_axes_rel_a.reset()
         self.val_axes_rel_b.reset()
         self.val_angle_deg.reset()
+
+        # Log comprehensive metrics if enabled
+        if self.use_comprehensive_metrics:
+            comprehensive_results = self.comprehensive_metrics.compute_metrics()
+            
+            # Log classification metrics
+            cls_metrics = comprehensive_results['classification']
+            self.log("val/balanced_acc", cls_metrics['balanced_accuracy'], prog_bar=True)
+            self.log("val/precision_macro", cls_metrics['precision_macro'])
+            self.log("val/recall_macro", cls_metrics['recall_macro'])
+            self.log("val/f1_macro", cls_metrics['f1_macro'])
+            self.log("val/pr_auc", cls_metrics['pr_auc'])
+            
+            # Log per-class metrics
+            self.log("val/precision_line", cls_metrics['precision_per_class']['line'])
+            self.log("val/precision_ellipse", cls_metrics['precision_per_class']['ellipse'])
+            self.log("val/recall_line", cls_metrics['recall_per_class']['line'])
+            self.log("val/recall_ellipse", cls_metrics['recall_per_class']['ellipse'])
+            
+            # Log regression metrics if available
+            if comprehensive_results['regression']['center_mae_px'] > 0:
+                reg_metrics = comprehensive_results['regression']
+                self.log("val/center_mae_px", reg_metrics['center_mae_px'])
+                self.log("val/normalized_center_mae", reg_metrics['normalized_center_mae'])
+                self.log("val/axes_a_rel_error_pct", reg_metrics['axes_a_rel_error_pct'])
+                self.log("val/axes_b_rel_error_pct", reg_metrics['axes_b_rel_error_pct'])
+                self.log("val/axes_rel_error_mean_pct", reg_metrics['axes_rel_error_mean_pct'])
+                self.log("val/angle_mae_deg", reg_metrics['angle_mae_deg'])
+                self.log("val/angle_mae_deg_regular", reg_metrics['angle_mae_deg_regular_ellipses'])
+                self.log("val/angle_mae_deg_almost_circles", reg_metrics['angle_mae_deg_almost_circles'])
+            
+            # Reset comprehensive metrics for next epoch
+            self.comprehensive_metrics.reset()
 
         # Process worst items (highest loss)
         worst_items = self._worst_items
@@ -347,6 +397,112 @@ class EllipseLitModule(pl.LightningModule):
         # reset for next epoch
         self._worst_items = []
         self._best_items = []
+
+    def test_step(self, batch, batch_idx):
+        """
+        Test step - identical to validation step but with comprehensive metrics including shape overlap.
+        Used for final evaluation with all detailed metrics.
+        """
+        xb, yb_cls, yb_reg, img_wh = batch  # img_wh: (B,2) [w,h]
+        logits, reg = self.net(xb)
+        loss, ce, reg_loss, center_loss, axes_loss, angle_loss = total_loss(
+            logits, reg, yb_cls, yb_reg,
+            lambda_reg=self.hparams.lambda_reg,
+            w_center=self.hparams.w_center,
+            w_axes=self.hparams.w_axes,
+            w_angle=self.hparams.w_angle,
+            circularity_weight=self.hparams.circularity_weight,
+            min_circularity_weight=self.hparams.min_circularity_weight,
+            training_phase=self.hparams.training_phase,
+            angle_warmup_factor=self.get_angle_warmup_factor(),
+            circularity_threshold=self.hparams.circularity_threshold,
+            use_huber=self.hparams.use_huber,
+            huber_delta=self.hparams.huber_delta,
+            eps=self.hparams.eps,
+            centers_mode="01",  # Match normalize_params center_mode="01"
+            angles_mode="double",  # Match normalize_params sin(2θ), cos(2θ)
+        )
+
+        # Update comprehensive metrics with shape overlap for test
+        if self.use_comprehensive_metrics:
+            self.comprehensive_metrics.update(
+                logits=logits,
+                reg_predictions=reg,
+                targets_cls=yb_cls,
+                targets_reg=yb_reg,
+                image_wh=img_wh,
+                compute_shape_metrics=True  # Enable shape metrics for test
+            )
+
+        # Log test metrics (but no TensorBoard logging)
+        self.log_dict({
+            "test/loss": loss,
+            "test/ce": ce,
+            "test/reg_loss": reg_loss,
+            "test/center_loss": center_loss,
+            "test/axes_loss": axes_loss,
+            "test/angle_loss": angle_loss,
+        }, on_step=False, on_epoch=True, prog_bar=True, logger=False)
+
+    def on_test_epoch_end(self):
+        """
+        Test epoch end - computes and logs comprehensive test metrics without TensorBoard logging.
+        """
+        if self.use_comprehensive_metrics:
+            comprehensive_results = self.comprehensive_metrics.compute_metrics()
+            
+            # Log classification metrics (no TensorBoard logging)
+            cls_metrics = comprehensive_results['classification']
+            self.log("test/accuracy", cls_metrics['accuracy'], prog_bar=True, logger=False)
+            self.log("test/balanced_acc", cls_metrics['balanced_accuracy'], prog_bar=True, logger=False)
+            self.log("test/precision_macro", cls_metrics['precision_macro'], prog_bar=True, logger=False)
+            self.log("test/recall_macro", cls_metrics['recall_macro'], prog_bar=True, logger=False)
+            self.log("test/f1_macro", cls_metrics['f1_macro'], prog_bar=True, logger=False)
+            self.log("test/pr_auc", cls_metrics['pr_auc'], prog_bar=True, logger=False)
+            
+            # Log per-class metrics
+            self.log("test/precision_line", cls_metrics['precision_per_class']['line'], logger=False)
+            self.log("test/precision_ellipse", cls_metrics['precision_per_class']['ellipse'], logger=False)
+            self.log("test/recall_line", cls_metrics['recall_per_class']['line'], logger=False)
+            self.log("test/recall_ellipse", cls_metrics['recall_per_class']['ellipse'], logger=False)
+            
+            # Log regression metrics if available
+            if comprehensive_results['regression']['center_mae_px'] > 0:
+                reg_metrics = comprehensive_results['regression']
+                self.log("test/center_mae_px", reg_metrics['center_mae_px'], prog_bar=True, logger=False)
+                self.log("test/normalized_center_mae", reg_metrics['normalized_center_mae'], logger=False)
+                self.log("test/axes_a_rel_error_pct", reg_metrics['axes_a_rel_error_pct'], logger=False)
+                self.log("test/axes_b_rel_error_pct", reg_metrics['axes_b_rel_error_pct'], logger=False)
+                self.log("test/axes_rel_error_mean_pct", reg_metrics['axes_rel_error_mean_pct'], logger=False)
+                self.log("test/angle_mae_deg", reg_metrics['angle_mae_deg'], prog_bar=True, logger=False)
+                self.log("test/angle_mae_deg_regular", reg_metrics['angle_mae_deg_regular_ellipses'], logger=False)
+                self.log("test/angle_mae_deg_almost_circles", reg_metrics['angle_mae_deg_almost_circles'], logger=False)
+            
+            # Log shape overlap metrics if available
+            if comprehensive_results.get('shape_overlap') and comprehensive_results['shape_overlap']['mask_iou_mean'] > 0:
+                shape_metrics = comprehensive_results['shape_overlap']
+                self.log("test/mask_iou_mean", shape_metrics['mask_iou_mean'], prog_bar=True, logger=False)
+                self.log("test/mask_dice_mean", shape_metrics['mask_dice_mean'], prog_bar=True, logger=False)
+            
+            # Log contour geometry metrics if available
+            if comprehensive_results.get('contour_geometry') and comprehensive_results['contour_geometry']['chamfer_distance_mean'] > 0:
+                contour_metrics = comprehensive_results['contour_geometry']
+                self.log("test/chamfer_distance_mean", contour_metrics['chamfer_distance_mean'], prog_bar=True, logger=False)
+            
+            # Reset comprehensive metrics
+            self.comprehensive_metrics.reset()
+
+    def get_comprehensive_metrics(self) -> Dict:
+        """
+        Get comprehensive metrics results.
+        
+        Returns:
+            Dictionary containing all comprehensive metrics
+        """
+        if self.use_comprehensive_metrics:
+            return self.comprehensive_metrics.compute_metrics()
+        else:
+            return {}
 
     def configure_optimizers(self):
         opt = AdamW(self.parameters(), lr=self.hparams.lr, weight_decay=self.hparams.weight_decay)

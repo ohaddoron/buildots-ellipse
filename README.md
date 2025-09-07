@@ -32,6 +32,14 @@ python ellipse_classifier/launch_dash_app.py
 # Open http://localhost:8050
 ```
 
+### HTML Report Generation
+```bash
+python ellipse_classifier/evaluate_models.py \
+  --models runs/model1.ckpt:Model1 runs/model2.ckpt:Model2 \
+  --manifest images/val_split.txt \
+  --output comparison_report.html
+```
+
 ## 📚 Documentation
 
 - [Complete Documentation](docs/README.md) - Full project overview
