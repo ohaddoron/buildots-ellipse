@@ -125,18 +125,55 @@ class LightningEllipseEvaluator:
                 model_type = "single"
         
         # Load model using Lightning's load_from_checkpoint
-        if model_type == "single":
-            model = EllipseLitModule.load_from_checkpoint(
-                checkpoint_path,
-                map_location=self.device
-            )
-        elif model_type == "multi":
-            model = MultiEllipseLitModule.load_from_checkpoint(
-                checkpoint_path,
-                map_location=self.device
-            )
-        else:
-            raise ValueError(f"Unknown model type: {model_type}")
+        # Try unified interface first, then fall back to separate modules
+        try:
+            from ellipse_classifier.unified_lightning import UnifiedEllipseLitModule
+            from ellipse_classifier.model import EllipseNet
+            from ellipse_classifier.multi_ellipse_model import MultiEllipseNet
+            
+            if model_type == "single":
+                # Try unified interface first
+                try:
+                    model = UnifiedEllipseLitModule.load_from_checkpoint(
+                        checkpoint_path,
+                        map_location=self.device
+                    )
+                except Exception:
+                    # Fall back to old separate module
+                    model = EllipseLitModule.load_from_checkpoint(
+                        checkpoint_path,
+                        map_location=self.device
+                    )
+            elif model_type == "multi":
+                # Try unified interface first
+                try:
+                    model = UnifiedEllipseLitModule.load_from_checkpoint(
+                        checkpoint_path,
+                        map_location=self.device
+                    )
+                except Exception:
+                    # Fall back to old separate module
+                    model = MultiEllipseLitModule.load_from_checkpoint(
+                        checkpoint_path,
+                        map_location=self.device
+                    )
+            else:
+                raise ValueError(f"Unknown model type: {model_type}")
+                
+        except ImportError:
+            # Fall back to old separate modules if unified interface not available
+            if model_type == "single":
+                model = EllipseLitModule.load_from_checkpoint(
+                    checkpoint_path,
+                    map_location=self.device
+                )
+            elif model_type == "multi":
+                model = MultiEllipseLitModule.load_from_checkpoint(
+                    checkpoint_path,
+                    map_location=self.device
+                )
+            else:
+                raise ValueError(f"Unknown model type: {model_type}")
         
         # Set to evaluation mode
         model.eval()
@@ -177,8 +214,13 @@ class LightningEllipseEvaluator:
         
         print(f"🚀 Running comprehensive evaluation for {model_name}...")
         
-        # Reset model's comprehensive metrics
-        model.comprehensive_metrics.reset()
+        # Reset model's comprehensive metrics (if available)
+        if hasattr(model, 'comprehensive_metrics'):
+            model.comprehensive_metrics.reset()
+        else:
+            # For old models without comprehensive metrics, create a temporary one
+            from ellipse_classifier.comprehensive_metrics import ComprehensiveEllipseMetrics
+            model.comprehensive_metrics = ComprehensiveEllipseMetrics()
         
         # Initialize sample collection if requested
         if collect_samples:
@@ -196,8 +238,13 @@ class LightningEllipseEvaluator:
                 yb_reg = yb_reg.to(self.device)
                 img_wh = img_wh.to(self.device)
                 
-                # Forward pass
-                logits, reg = model.net(xb)
+                # Forward pass - handle both old and new model interfaces
+                if hasattr(model, 'network'):
+                    # New unified interface
+                    logits, reg = model.network(xb)
+                else:
+                    # Old separate modules
+                    logits, reg = model.net(xb)
                 
                 # Update model's comprehensive metrics
                 model.comprehensive_metrics.update(
@@ -216,7 +263,11 @@ class LightningEllipseEvaluator:
                     )
         
         # Get comprehensive metrics from the model
-        results = model.get_comprehensive_metrics()
+        if hasattr(model, 'get_comprehensive_metrics'):
+            results = model.get_comprehensive_metrics()
+        else:
+            # For old models, compute metrics from the comprehensive_metrics object
+            results = model.comprehensive_metrics.compute_metrics()
         
         # Add model info
         results['model_info'] = {
