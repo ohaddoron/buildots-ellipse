@@ -1,0 +1,28 @@
+# Core ML/DL dependencies
+torch>=2.2
+torchvision>=0.17
+pytorch-lightning>=2.0
+tensorboard>=2.15
+
+# Data processing and scientific computing
+numpy>=1.26
+pandas>=1.5.0
+scikit-learn>=1.0.0
+scikit-image
+
+# Image processing
+opencv-python>=4.9
+Pillow>=8.0.0
+
+# Visualization and plotting
+matplotlib>=3.3.0
+seaborn>=0.11.0
+plotly>=5.15.0
+
+# Web app dependencies (for Dash evaluation app)
+dash>=2.14.0
+dash-bootstrap-components>=1.4.0
+
+# Utilities
+tqdm>=4.66
+PyYAML>=6.0

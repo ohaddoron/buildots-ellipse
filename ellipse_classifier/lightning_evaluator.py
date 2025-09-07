@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""
+PyTorch Lightning-based evaluator for ellipse detection models.
+Uses Lightning conventions for model loading, inference, and evaluation.
+"""
+
+import os
+import json
+import numpy as np
+import torch
+import pytorch_lightning as pl
+from pathlib import Path
+from typing import Dict, List, Tuple, Optional, Union
+import warnings
+from sklearn.metrics import (
+    accuracy_score, precision_recall_fscore_support,
+    precision_recall_curve, auc
+)
+
+from .model_lightning import EllipseLitModule
+from .data import EllipseDataset
+from torch.utils.data import DataLoader
+
+warnings.filterwarnings('ignore')
+
+
+class LightningEllipseEvaluator:
+    """PyTorch Lightning-based evaluator for ellipse detection models."""
+
+    def __init__(self, 
+                 manifest_path: str,
+                 img_root: str = None,
+                 batch_size: int = 32,
+                 img_size: int = 224,
+                 num_workers: int = 4,
+                 device: str = None,
+                 compute_shape_metrics: bool = True):
+        """
+        Initialize the Lightning-based evaluator.
+        
+        Args:
+            manifest_path: Path to the manifest CSV file
+            img_root: Root directory for images
+            batch_size: Batch size for evaluation
+            img_size: Input image size
+            num_workers: Number of data loading workers
+            device: Device to use ('cuda', 'cpu', or None for auto)
+            compute_shape_metrics: Whether to compute expensive shape overlap metrics
+        """
+        self.manifest_path = manifest_path
+        self.img_root = img_root
+        self.batch_size = batch_size
+        self.img_size = img_size
+        self.num_workers = num_workers
+        self.compute_shape_metrics = compute_shape_metrics
+        
+        # Initialize dataset
+        self.dataset = EllipseDataset(
+            manifest_path, 
+            img_root=img_root, 
+            train=False,
+            img_size=img_size
+        )
+        self.loader = DataLoader(
+            self.dataset, 
+            batch_size=batch_size, 
+            shuffle=False,
+            num_workers=num_workers
+        )
+        
+        # Store loaded models
+        self.models = {}
+        
+        # Set up device
+        if device is None:
+            self.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+        else:
+            self.device = device
+            
+        # Note: Comprehensive metrics are now handled by the model itself
+            
+        # Set up trainer for evaluation
+        self.trainer = pl.Trainer(
+            accelerator='gpu' if self.device == 'cuda' else 'cpu',
+            devices=1,
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=True,
+            enable_model_summary=False
+        )
+        
+    def load_model(self, checkpoint_path: str, model_name: str = None) -> EllipseLitModule:
+        """
+        Load a trained Lightning model from checkpoint.
+        
+        Args:
+            checkpoint_path: Path to the Lightning checkpoint
+            model_name: Name for the model (defaults to checkpoint filename)
+            
+        Returns:
+            Loaded Lightning model
+        """
+        if model_name is None:
+            model_name = Path(checkpoint_path).stem
+            
+        if not os.path.exists(checkpoint_path):
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
+            
+        # Load model using Lightning's load_from_checkpoint
+        model = EllipseLitModule.load_from_checkpoint(
+            checkpoint_path,
+            map_location=self.device
+        )
+        
+        # Set to evaluation mode
+        model.eval()
+        
+        self.models[model_name] = {
+            'model': model,
+            'checkpoint_path': checkpoint_path
+        }
+        
+        return model
+    
+    def evaluate_model(self, model_name: str, use_comprehensive_metrics: bool = True) -> Dict:
+        """
+        Evaluate a single model using comprehensive metrics.
+        
+        Args:
+            model_name: Name of the model to evaluate
+            use_comprehensive_metrics: Whether to use comprehensive metrics or Lightning's built-in metrics
+            
+        Returns:
+            Dictionary containing evaluation results
+        """
+        if model_name not in self.models:
+            raise ValueError(f"Model '{model_name}' not loaded. Call load_model() first.")
+            
+        model = self.models[model_name]['model']
+        
+        if use_comprehensive_metrics:
+            return self._evaluate_with_comprehensive_metrics(model, model_name)
+        else:
+            return self._evaluate_with_lightning_metrics(model)
+    
+    def _evaluate_with_comprehensive_metrics(self, model: EllipseLitModule, model_name: str) -> Dict:
+        """Evaluate model using comprehensive metrics from the model itself."""
+        # Set model to evaluation mode
+        model.eval()
+        
+        print(f"🚀 Running comprehensive evaluation for {model_name}...")
+        
+        # Reset model's comprehensive metrics
+        model.comprehensive_metrics.reset()
+        
+        with torch.no_grad():
+            for batch_idx, batch in enumerate(self.loader):
+                if batch_idx % 10 == 0:
+                    print(f"  Processing batch {batch_idx}/{len(self.loader)}")
+                
+                # Move batch to device
+                xb, yb_cls, yb_reg, img_wh = batch
+                xb = xb.to(self.device)
+                yb_cls = yb_cls.to(self.device)
+                yb_reg = yb_reg.to(self.device)
+                img_wh = img_wh.to(self.device)
+                
+                # Forward pass
+                logits, reg = model.net(xb)
+                
+                # Update model's comprehensive metrics
+                model.comprehensive_metrics.update(
+                    logits=logits,
+                    reg_predictions=reg,
+                    targets_cls=yb_cls,
+                    targets_reg=yb_reg,
+                    image_wh=img_wh,
+                    compute_shape_metrics=self.compute_shape_metrics
+                )
+        
+        # Get comprehensive metrics from the model
+        results = model.get_comprehensive_metrics()
+        
+        # Add model info
+        results['model_info'] = {
+            'name': model_name,
+            'checkpoint_path': self.models[model_name]['checkpoint_path'],
+            'evaluation_type': 'comprehensive'
+        }
+        
+        return results
+    
+    def _evaluate_with_lightning_metrics(self, model: EllipseLitModule) -> Dict:
+        """Evaluate model using Lightning's built-in validation metrics."""
+        # Create a temporary trainer for this evaluation
+        trainer = pl.Trainer(
+            accelerator='gpu' if self.device == 'cuda' else 'cpu',
+            devices=1,
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=True,
+            enable_model_summary=False,
+            max_epochs=1
+        )
+        
+        # Run validation using Lightning's built-in functionality
+        validation_results = trainer.validate(model, self.loader)
+        
+        # Extract metrics from validation results
+        val_metrics = validation_results[0]  # Lightning returns list of dicts
+        
+        # Convert Lightning metrics to our format
+        results = self._convert_lightning_metrics(val_metrics, model)
+        
+        return results
+    
+    def evaluate_all_models(self, use_comprehensive_metrics: bool = True) -> Dict[str, Dict]:
+        """
+        Evaluate all loaded models.
+        
+        Args:
+            use_comprehensive_metrics: Whether to use comprehensive metrics or Lightning's built-in metrics
+        
+        Returns:
+            Dictionary mapping model names to their results
+        """
+        results = {}
+        eval_type = "comprehensive" if use_comprehensive_metrics else "lightning"
+        print(f"🚀 Running {eval_type} evaluation on {len(self.models)} models...")
+        
+        for model_name in self.models:
+            print(f"📊 Evaluating {model_name}...")
+            results[model_name] = self.evaluate_model(model_name, use_comprehensive_metrics=use_comprehensive_metrics)
+        return results
+    
+    def _convert_lightning_metrics(self, val_metrics: Dict, model: EllipseLitModule) -> Dict:
+        """Convert Lightning validation metrics to our standard format."""
+        
+        # Extract classification metrics
+        classification = {
+            'accuracy': val_metrics.get('val/acc', 0.0),
+            'precision': 0.0,  # Will be computed separately
+            'recall': 0.0,     # Will be computed separately
+            'f1_score': val_metrics.get('val/f1', 0.0),
+            'pr_auc': 0.0      # Will be computed separately
+        }
+        
+        # Extract regression metrics
+        regression = {
+            'center_error': val_metrics.get('val/center_px', 0.0),
+            'axis_a_error': val_metrics.get('val/a_rel', 0.0) * 100,  # Convert to percentage
+            'axis_b_error': val_metrics.get('val/b_rel', 0.0) * 100,  # Convert to percentage
+            'angle_error': val_metrics.get('val/angle_deg', 0.0)
+        }
+        
+        # Get dataset info
+        num_samples = len(self.dataset)
+        num_ellipses = sum(1 for _, label, _, _ in self.dataset if label == 1)
+        
+        return {
+            'classification': classification,
+            'regression': regression,
+            'num_samples': num_samples,
+            'num_ellipses': num_ellipses,
+            'lightning_metrics': val_metrics  # Keep original Lightning metrics
+        }
+    
+    def get_predictions(self, model_name: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Get detailed predictions for a model using Lightning's predict method.
+        
+        Args:
+            model_name: Name of the model
+            
+        Returns:
+            Tuple of (predictions, targets, reg_predictions)
+        """
+        if model_name not in self.models:
+            raise ValueError(f"Model '{model_name}' not loaded.")
+            
+        model = self.models[model_name]['model']
+        
+        # Use Lightning's predict method
+        predictions = self.trainer.predict(model, self.loader)
+        
+        # Process predictions (Lightning returns list of batch results)
+        all_predictions = []
+        all_targets = []
+        all_reg_predictions = []
+        
+        for batch in self.loader:
+            images, labels, targets, img_wh = batch
+            
+            with torch.no_grad():
+                # Forward pass through the model
+                logits, reg_params = model(images)
+                pred_labels = logits.argmax(dim=1)
+                
+                all_predictions.extend(pred_labels.cpu().numpy())
+                all_targets.extend(labels.cpu().numpy())
+                all_reg_predictions.extend(reg_params.cpu().numpy())
+        
+        return np.array(all_predictions), np.array(all_targets), np.array(all_reg_predictions)
+    
+    def save_results(self, results: Dict, output_path: str):
+        """Save evaluation results to JSON file."""
+        with open(output_path, 'w') as f:
+            json.dump(results, f, indent=2)
+    
+    def list_models(self) -> List[str]:
+        """List all loaded model names."""
+        return list(self.models.keys())
+    
+    def remove_model(self, model_name: str):
+        """Remove a model from the evaluator."""
+        if model_name in self.models:
+            del self.models[model_name]
+    
+    def get_model_info(self, model_name: str) -> Dict:
+        """Get information about a loaded model."""
+        if model_name not in self.models:
+            raise ValueError(f"Model '{model_name}' not loaded.")
+            
+        model = self.models[model_name]['model']
+        
+        return {
+            'name': model_name,
+            'checkpoint_path': self.models[model_name]['checkpoint_path'],
+            'hyperparameters': model.hparams,
+            'device': next(model.parameters()).device,
+            'num_parameters': sum(p.numel() for p in model.parameters()),
+            'trainable_parameters': sum(p.numel() for p in model.parameters() if p.requires_grad)
+        }
+    
+    def compare_models(self, model_names: List[str] = None) -> Dict:
+        """
+        Compare multiple models and return comparison metrics.
+        
+        Args:
+            model_names: List of model names to compare (defaults to all loaded models)
+            
+        Returns:
+            Dictionary with comparison results
+        """
+        if model_names is None:
+            model_names = list(self.models.keys())
+        
+        if len(model_names) < 2:
+            raise ValueError("Need at least 2 models for comparison")
+        
+        # Evaluate all models
+        results = {}
+        for name in model_names:
+            results[name] = self.evaluate_model(name)
+        
+        # Create comparison summary
+        comparison = {
+            'models': model_names,
+            'results': results,
+            'best_accuracy': max(results[name]['classification']['accuracy'] for name in model_names),
+            'best_f1': max(results[name]['classification']['f1_score'] for name in model_names),
+            'lowest_center_error': min(results[name]['regression']['center_error'] for name in model_names),
+            'lowest_angle_error': min(results[name]['regression']['angle_error'] for name in model_names)
+        }
+        
+        # Find best model for each metric
+        best_models = {}
+        for name in model_names:
+            if results[name]['classification']['accuracy'] == comparison['best_accuracy']:
+                best_models['accuracy'] = name
+            if results[name]['classification']['f1_score'] == comparison['best_f1']:
+                best_models['f1'] = name
+            if results[name]['regression']['center_error'] == comparison['lowest_center_error']:
+                best_models['center_error'] = name
+            if results[name]['regression']['angle_error'] == comparison['lowest_angle_error']:
+                best_models['angle_error'] = name
+        
+        comparison['best_models'] = best_models
+        
+        return comparison
