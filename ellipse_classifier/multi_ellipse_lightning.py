@@ -56,6 +56,23 @@ class MultiEllipseLitModule(pl.LightningModule):
         super().__init__()
         self.save_hyperparameters()
         
+        # Store hyperparameters as instance attributes
+        self.lr = lr
+        self.weight_decay = weight_decay
+        self.lambda_reg = lambda_reg
+        self.w_center = w_center
+        self.w_axes = w_axes
+        self.w_angle = w_angle
+        self.lambda_ranking = lambda_ranking
+        self.circularity_weight = circularity_weight
+        self.min_circularity_weight = min_circularity_weight
+        self.training_phase = training_phase
+        self.angle_warmup_epochs = angle_warmup_epochs
+        self.circularity_threshold = circularity_threshold
+        self.use_huber = use_huber
+        self.huber_delta = huber_delta
+        self.eps = eps
+        
         # Use the new multi-ellipse network
         self.net = MultiEllipseNet(pretrained=pretrained_backbone, max_ellipses=max_ellipses)
         self.max_ellipses = max_ellipses
@@ -126,7 +143,12 @@ class MultiEllipseLitModule(pl.LightningModule):
         # Compute soft Dice loss for each ellipse
         dice_losses = []
         for i in range(self.max_ellipses):
-            dice_loss = soft_dice_loss(pred_masks[:, i], gt_masks)
+            # Compute dice loss for each sample individually
+            pred_mask_i = pred_masks[:, i]  # [batch_size, 224, 224]
+            intersection = (pred_mask_i * gt_masks).sum(dim=(1, 2))  # [batch_size]
+            union = pred_mask_i.sum(dim=(1, 2)) + gt_masks.sum(dim=(1, 2))  # [batch_size]
+            dice = (2.0 * intersection + 1e-6) / (union + 1e-6)  # [batch_size]
+            dice_loss = 1.0 - dice  # [batch_size]
             dice_losses.append(dice_loss)
         
         # Stack dice losses: [batch_size, max_ellipses]
@@ -409,6 +431,6 @@ class MultiEllipseLitModule(pl.LightningModule):
             return {}
 
     def configure_optimizers(self):
-        optimizer = AdamW(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        optimizer = AdamW(self.parameters(), lr=self.hparams.lr, weight_decay=self.hparams.weight_decay)
         scheduler = CosineAnnealingLR(optimizer, T_max=100, eta_min=1e-6)
         return [optimizer], [scheduler]
